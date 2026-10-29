@@ -193,6 +193,7 @@ public:
     int startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo);
     int sendDistanceWave(float speed, int duration, int brightness);
     void sendBreath(message_animation anim);
+    void sendReach(int value);
     void stopWave();
     void startLatencyBurst(int boardId);
     int acquireTxSlot(const uint8_t *mac);

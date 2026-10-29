@@ -917,6 +917,9 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.backgroundShimmer.hue        = doc["hue"]        | 22;
         anim.animationParams.backgroundShimmer.saturation = doc["saturation"] | 255;
         anim.animationParams.backgroundShimmer.value      = doc["value"]      | 0;
+        if (anim.animationParams.backgroundShimmer.value > 0) {
+            msgHandler.sendReach(anim.animationParams.backgroundShimmer.value);
+        }
         msgHandler.sendAnimation(anim, -1);     // direct broadcast (latency-sensitive fast path)
         msgHandler.setLastMidiTime(millis());   // keep the idle animation loop suppressed
 

@@ -718,6 +718,35 @@ void MessageHandler::sendAnimation(message_animation animationMessage, int addre
         pushToSendQueue(message);
     }
 }
+// Distance mode 2: the louder the singing, the farther out the shimmer reaches.
+// The clients already fade the shimmer out to a radius, so each frame's loudness
+// becomes that radius, with nothing left beyond it, sent straight out just ahead
+// of the frame. The quietest singing reaches a fifth of the way.
+void MessageHandler::sendReach(int value) {
+    message_midi_params p = getMidiParams();
+    if (!p.distanceSwitch || p.distanceMode != 2) return;
+    const float maxReach = p.distance > 0 ? (float)p.distance : getMaxDistanceFromCenter();
+    if (maxReach <= 0.0f) return;
+    float loudness = p.valMax > p.valMin ? (float)(value - p.valMin) / (float)(p.valMax - p.valMin) : 1.0f;
+    loudness = constrain(loudness, 0.0f, 1.0f);
+    const int reach = max(1, (int)lroundf(maxReach * (0.2f + 0.8f * loudness)));
+    // the shimmer runs at up to 30 frames a second, the reach needn't keep up;
+    // resent once a second unchanged, for a board that missed it
+    static int lastReach = 0;
+    static unsigned long lastSent = 0;
+    const unsigned long since = millis() - lastSent;
+    if (!(reach != lastReach && since >= 100) && since < 1000) return;
+    lastReach = reach;
+    lastSent = millis();
+    p.distance = reach;
+    p.distanceEdge = 0;
+    message_data m = createMidiParamsMessage(p);
+    esp_err_t r = esp_now_send(broadcastAddress, (uint8_t*)&m, ESPNOW_CLIENT_COMPAT_SIZE);
+    if (r != ESP_OK) {
+        ESP_LOGW("MSG", "esp_now_send failed: %d (reach)", r);
+    }
+}
+
 void MessageHandler::startOTAUpdateTask() {
     xTaskCreatePinnedToCore(runOTAUpdateTaskWrapper, "runOTAUpdate", 10000, this, 2, &otaUpdateHandle, 0);
 }

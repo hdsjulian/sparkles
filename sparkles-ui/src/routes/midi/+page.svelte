@@ -587,16 +587,30 @@
           <input type="radio" bind:group={distanceMode} value={1} />
           Delay
         </label>
+        <label class="radio-label">
+          <input type="radio" bind:group={distanceMode} value={2} />
+          Reach
+        </label>
       </div>
+      <p class="hint" style="margin-top:0.5rem;">
+        {#if distanceMode === 0}
+          Lamps farther out shimmer dimmer, the same at any volume.
+        {:else if distanceMode === 1}
+          Lamps farther out follow your voice later, as late as the sound reaches them: a tenth of a second at most.
+        {:else}
+          The louder you sing, the farther out the shimmer reaches. The quietest singing lights a fifth of the
+          way, the loudest all of it; lamps beyond the reach stay dark.
+        {/if}
+      </p>
 
-      {#if distanceMode === 0}
+      {#if distanceMode === 0 || distanceMode === 2}
         <div class="switch-row" style="margin-top:0.75rem;">
           <label class="switch">
             <input type="checkbox" bind:checked={falloffAuto} />
             <span class="slider-track"></span>
           </label>
           <span class="switch-label">
-            Fall off to the calibrated max
+            {distanceMode === 2 ? 'Reach out to' : 'Fall off to'} the calibrated max
             ({calibratedMax > 0 ? `${calibratedMax.toFixed(1)} m` : 'no calibration yet'})
           </span>
         </div>
@@ -617,7 +631,9 @@
             </div>
           </div>
         {/if}
+      {/if}
 
+      {#if distanceMode === 0}
         <div class="card-title" style="margin-top:1rem;">Brightness at the edge</div>
         <p class="hint">
           Centre 100% · halfway {Math.round(100 - (100 - distanceEdge) / 2)}% · edge {distanceEdge}%
