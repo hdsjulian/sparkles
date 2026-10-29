@@ -22,21 +22,36 @@
   let wornValue = 13;
   let maxValue = 200;
   let ppg = true;
-  // the lamp curve, live: where a session starts, and how fast it climbs and sinks
+  // the lamp curve, live: follow calm right now or build up over time, where a
+  // session starts, where it is full, and how fast it climbs and sinks
+  let model = 'follow';
   let startLevel = 0.3;
+  let full = 0.8;
   let up = 0.1;
   let down = 0.15;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
-    if (saved) ({ anchor, bias, wornValue, maxValue, ppg, startLevel, up, down } =
-      { anchor, bias, wornValue, maxValue, ppg, startLevel, up, down, ...saved });
+    if (saved) ({ anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down } =
+      { anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down, ...saved });
   } catch { /* no storage here — defaults are fine */ }
 
   function save() {
     try {
       localStorage.setItem(SETTINGS_KEY,
-        JSON.stringify({ anchor, bias, wornValue, maxValue, ppg, startLevel, up, down }));
+        JSON.stringify({ anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down }));
     } catch { /* not persisted, still works */ }
+  }
+
+  function useModel(m) {
+    model = m;
+    tune({ model });
+  }
+
+  // where follow is taking the lamps for this much evidence, as muse.py has it
+  function target(ev, start, full) {
+    const span = Math.max(full - 0.5, 0.01);
+    return ev >= 0.5 ? Math.min(1, start + (1 - start) * (ev - 0.5) / span)
+                     : Math.max(0, start * (1 - (0.5 - ev) / span));
   }
 
   // a slider let go: kept here and on the pi, and handed to a running
@@ -85,7 +100,10 @@
   $: evidence = s.evidence ?? null;
   $: activeBias = s.bias ?? bias;
   $: scores = Object.entries(s.scores ?? {});
+  $: heading = evidence === null ? null : target(evidence, startLevel, full);
   $: trend = evidence === null ? null
+    : model === 'follow' ? (Math.abs(heading - settle) < 0.02 ? 'holding'
+                            : heading > settle ? 'rising' : 'falling')
     : evidence > activeBias ? 'rising'
     : settle > 0 ? 'falling' : 'holding at dark';
 
@@ -177,6 +195,7 @@
         const p = st.settings;
         ppg = p.ppg; anchor = p.anchor; bias = p.bias; wornValue = p.minValue;
         maxValue = p.maxValue; startLevel = p.start; up = p.up; down = p.down;
+        model = p.model ?? model; full = p.full ?? full;
         if (p.weights) weights = { ...weights, ...p.weights };
         synced = true;
       }
@@ -415,7 +434,11 @@
       <span class="dim">evidence starts once the baseline window is over</span>
     {:else}
       <span class="big">{evidence.toFixed(2)}</span>
-      <span>evidence — needs above {activeBias.toFixed(2)} to rise</span>
+      {#if model === 'follow'}
+        <span>evidence — lamps heading for {heading.toFixed(2)}</span>
+      {:else}
+        <span>evidence — needs above {activeBias.toFixed(2)} to rise</span>
+      {/if}
       <span class:up={trend === 'rising'} class:down={trend !== 'rising'}>{trend}</span>
     {/if}
   </div>
@@ -423,14 +446,18 @@
   <svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none">
     <line class="grid" x1="0" x2={CHART_W} y1={y(1)} y2={y(1)} />
     <line class="grid" x1="0" x2={CHART_W} y1={y(0.5)} y2={y(0.5)} />
-    <line class="bias" x1="0" x2={CHART_W} y1={y(activeBias)} y2={y(activeBias)} />
+    {#if model === 'follow'}
+      <line class="bias" x1="0" x2={CHART_W} y1={y(full)} y2={y(full)} />
+    {:else}
+      <line class="bias" x1="0" x2={CHART_W} y1={y(activeBias)} y2={y(activeBias)} />
+    {/if}
     <path class="ev" d={path(history, 'ev')} />
     <path class="st" d={path(history, 'settle')} />
   </svg>
   <div class="legend">
     <span><i class="k ev"></i>evidence</span>
     <span><i class="k st"></i>settle (lamp)</span>
-    <span><i class="k bias"></i>bias</span>
+    <span><i class="k bias"></i>{model === 'follow' ? 'full brightness' : 'bias'}</span>
     <span class="dim">last {HISTORY_S / 60} min</span>
   </div>
 
@@ -451,8 +478,10 @@
     <p class="hint">
       0.50 is exactly how you were when you sat down. Green is calmer than that,
       red is tenser. The lamps follow their average, weighted in the Signals
-      panel. Set the bias just under where evidence sits once
-      you have genuinely settled. Watching this closely is itself enough to
+      panel. {model === 'follow'
+        ? 'Set full brightness to where evidence sits once you have genuinely settled.'
+        : 'Set the bias just under where evidence sits once you have genuinely settled.'}
+      Watching this closely is itself enough to
       keep you tense, so glance rather than stare.
     </p>
   {/if}
@@ -461,28 +490,51 @@
 
 <div class="panel">
   <h2>Lamp curve</h2>
+  <div class="presets">
+    <button class="reset" class:on={model === 'follow'} on:click={() => useModel('follow')}>Follow calm</button>
+    <button class="reset" class:on={model === 'build'} on:click={() => useModel('build')}>Build up</button>
+  </div>
   <div class="sliders">
     <span class="sname">Brightness at 0.50</span>
     <input type="range" min="0" max="0.9" step="0.01" bind:value={startLevel}
            on:change={() => tune({ start: startLevel })} />
     <span class="sval">{startLevel.toFixed(2)}</span>
-    <span class="dim shint">where a session starts once the baseline is learned —
+    <span class="dim shint">{model === 'follow' ? 'exactly as calm as you arrived'
+      : 'where a session starts once the baseline is learned'} —
       lamp {startLamp}/255{running ? ', moved there now to judge it' : ''}</span>
+
+    {#if model === 'follow'}
+      <span class="sname">Full brightness at</span>
+      <input type="range" min="0.55" max="1" step="0.01" bind:value={full}
+             on:change={() => tune({ full })} />
+      <span class="sval">{full.toFixed(2)}</span>
+      <span class="dim shint">evidence that lights the lamps fully — at
+        {(1 - full).toFixed(2)} they are down to the faint glow</span>
+    {/if}
 
     <span class="sname">Increase factor</span>
     <input type="range" min="0.01" max="0.5" step="0.01" bind:value={up}
            on:change={() => tune({ up })} />
     <span class="sval">{up.toFixed(2)}</span>
-    <span class="dim shint">at full calm, halfway to full every {(Math.LN2 / up).toFixed(1)} s</span>
+    <span class="dim shint">{model === 'follow' ? 'getting calmer, halfway there every'
+      : 'at full calm, halfway to full every'} {(Math.LN2 / up).toFixed(1)} s</span>
 
     <span class="sname">Degradation factor</span>
     <input type="range" min="0.01" max="0.5" step="0.01" bind:value={down}
            on:change={() => tune({ down })} />
     <span class="sval">{down.toFixed(2)}</span>
-    <span class="dim shint">at full tension, halves every {(Math.LN2 / down).toFixed(1)} s</span>
+    <span class="dim shint">{model === 'follow' ? 'getting tenser, halfway there every'
+      : 'at full tension, halves every'} {(Math.LN2 / down).toFixed(1)} s</span>
   </div>
-  <p class="hint">Both ways are fast at first and flatten out: toward full when
-    calmer than you arrived, toward dark when tenser. These apply live.</p>
+  {#if model === 'follow'}
+    <p class="hint">The lamps sit at a brightness that matches how calm you are
+      right now, and glide there: a little calmer, a little brighter, however
+      long you hold it. These apply live.</p>
+  {:else}
+    <p class="hint">Both ways are fast at first and flatten out: toward full when
+      calmer than you arrived, toward dark when tenser. Hold calm long enough and
+      it always reaches full. These apply live.</p>
+  {/if}
 </div>
 
 <div class="panel">
@@ -518,7 +570,7 @@
   <legend>Settings</legend>
   <label>Baseline window <input type="number" bind:value={anchor} min="5" max="300" /> s</label>
   <label>Bias <input type="number" bind:value={bias} min="0.3" max="0.9" step="0.05" />
-    <span class="dim">evidence needed to rise — lower is easier</span></label>
+    <span class="dim">build up only: evidence needed to rise — lower is easier</span></label>
   <label>Brightness on a head <input type="number" bind:value={wornValue} min="0" max="254" />
     <span class="dim">the lamp at settle 0 — 13 is about 5%, off a head is dark</span></label>
   <label>Max brightness <input type="number" bind:value={maxValue} min="1" max="255" /></label>

@@ -57,7 +57,8 @@ def decode():
 
 
 def settle():
-    print("settle scoring")
+    print("settle scoring, building up")
+    muse.args.model = "build"
     import random
     rng = random.Random(0)
     n = lambda v, p: v * (1 + rng.uniform(-p, p))
@@ -140,6 +141,29 @@ def settle():
         out = s.update(t, 0.1, True, tense())
     check("getting tenser than you arrived dims the lamps", out["settle"] < 0.6 * level,
           f"{level:.2f} -> {out['settle']:.2f} in 10 s")
+
+    print("settle scoring, following calm")
+    muse.args.model = "follow"
+    s, t, _, level = anchored()
+    levels = []
+    for _ in range(18):
+        for _ in range(10):
+            t += 0.1
+            out = s.update(t, 0.1, True, relaxed())
+        levels.append(out["settle"])
+        for _ in range(90):
+            t += 0.1
+            out = s.update(t, 0.1, True, relaxed())
+    check("settling glides the lamps up rather than jumping",
+          level < levels[0] < level + 0.1, f"{level:.2f} -> {levels[0]:.2f} in 1 s")
+    check("genuine settling lights them most of the way", levels[5] > 0.7, f"{levels[5]:.2f}")
+    check("and a given calm holds a given brightness, however long",
+          abs(levels[-1] - levels[5]) < 0.03, f"{levels[5]:.2f} then {levels[-1]:.2f}")
+    held = run(arrival, 180)["settle"]
+    check("staying as you arrived holds the brightness at 0.50",
+          abs(held - muse.args.start) < 0.06, f"{held:.2f}")
+    check("concentrating dims them a little", run(gaming, 60)["settle"] < muse.args.start - 0.05)
+    check("tensing up takes them toward the faint glow", run(tense, 60)["settle"] < 0.15)
 
     # a dropped link takes 16-19s to come back, and that is not a new visitor
     s, t = muse.Settle(), 0.0
@@ -245,10 +269,11 @@ async def commands():
     print("live tuning")
     m = muse.Muse()
     m.settle.frozen, m.settle.level = True, 0.3
-    saved = (muse.args.start, muse.args.up, muse.args.down)
+    saved = (muse.args.start, muse.args.up, muse.args.down, muse.args.full, muse.args.model)
     loop = asyncio.get_running_loop()
     stream = io.StringIO("set up 0.25\nset start 0.5\nset bogus 1\nset down x\nnonsense\n"
-                         "set weight alpha 1.5\nset weight nonsense 2\n")
+                         "set weight alpha 1.5\nset weight nonsense 2\n"
+                         "set full 0.9\nset model build\nset model nonsense\n")
     saved_weights = dict(muse.WEIGHTS)
     await loop.run_in_executor(None, muse._read_commands, loop, m, stream)
     await asyncio.sleep(0.05)
@@ -259,8 +284,12 @@ async def commands():
               m.settle.level == 0.5 and muse.args.start == 0.5, m.settle.level)
         check("a weight changes under a running session, unknown signals ignored",
               muse.WEIGHTS["alpha"] == 1.5 and "nonsense" not in muse.WEIGHTS, muse.WEIGHTS)
+        check("full and the lamp model change too, unknown models ignored",
+              muse.args.full == 0.9 and muse.args.model == "build",
+              (muse.args.full, muse.args.model))
     finally:
-        muse.args.start, muse.args.up, muse.args.down = saved
+        (muse.args.start, muse.args.up, muse.args.down,
+         muse.args.full, muse.args.model) = saved
         muse.WEIGHTS.clear()
         muse.WEIGHTS.update(saved_weights)
 

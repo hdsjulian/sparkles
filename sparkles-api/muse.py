@@ -16,8 +16,9 @@ second:
 
 `settle` is the one meant to drive an installation. Putting the headband on
 starts a session; for the first --anchor seconds the visitor's own arrival
-level is learned, and after that the score follows them for as long as they
-keep genuinely calming down. Taking it off for SESSION_DROP seconds forgets
+level is learned, and after that the score follows how calm they are right
+now (--model follow), or keeps climbing for as long as they stay calmer than
+they arrived (--model build). Taking it off for SESSION_DROP seconds forgets
 them. The run itself never ends: it scans for the headband, stays connected
 while it is switched on, and connects again when it comes back, so switching
 the headband on and putting it on is all a visitor has to do.
@@ -44,7 +45,8 @@ Run:
     python muse.py --json          # one JSON object per line, for piping
 
 Type `reset` and enter while it runs to learn the baseline again, or
-`set up 0.2` (start, up or down) to change the lamp curve on the fly.
+`set up 0.2` (start, up, down or full) or `set model build` to change the
+lamp curve on the fly.
 
 The headband must not be connected to the Muse phone app at the same time, and
 on macOS the terminal needs Bluetooth permission (System Settings → Privacy).
@@ -149,6 +151,7 @@ STEADY_DRIFT = 1.25
 # arrival state has to let the light recede, or the room stays lit for someone
 # who settled once and then went back to fidgeting.
 EVIDENCE_BIAS = 0.6      # overridden by --bias in main
+MODELS = ("follow", "build")
 
 
 def _uuid(short: int) -> str:
@@ -183,14 +186,23 @@ parser.add_argument("--anchor",   type=float, default=40.0,
                     help="Seconds of a new session spent learning the visitor's "
                          "arrival level, while settle comes up to --start (default 40)")
 parser.add_argument("--start",    type=float, default=0.3,
-                    help="Settle a session starts from once the baseline is learned, "
-                         "so getting tenser visibly dims the lamps too (default 0.3)")
+                    help="Settle at evidence 0.5, exactly as they arrived: where a "
+                         "session starts once the baseline is learned, so getting "
+                         "tenser visibly dims the lamps too (default 0.3)")
+parser.add_argument("--model",    choices=MODELS, default="follow",
+                    help="follow: the lamps sit at a brightness that matches how calm "
+                         "the visitor is right now. build: they keep climbing while "
+                         "the visitor stays calmer than they arrived (default follow)")
+parser.add_argument("--full",     type=float, default=0.8,
+                    help="follow: evidence at which the lamps are fully lit; its "
+                         "mirror below 0.5 dims them to the faint glow (default 0.8)")
 parser.add_argument("--up",       type=float, default=0.1,
-                    help="Increase factor: the share of the way to full closed per "
-                         "second at perfect evidence (default 0.1, halfway in 7 s)")
+                    help="Increase factor: the share of the way up closed per second "
+                         "— to full at perfect evidence (build), to where the "
+                         "visitor's calm points (follow) (default 0.1, halfway in 7 s)")
 parser.add_argument("--down",     type=float, default=0.15,
-                    help="Degradation factor: the share of the level lost per second "
-                         "at full tension (default 0.15, halved in 4.6 s)")
+                    help="Degradation factor: the same on the way down (default "
+                         "0.15, halfway in 4.6 s)")
 parser.add_argument("--weights",  default=None,
                     help="How much each signal counts, e.g. alpha=2,beta=2,theta=0,"
                          "bpm=0.5,still=0.25,emg=0.25 (default: those, the Brain waves preset)")
@@ -457,14 +469,31 @@ class Baseline:
         return 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, d / self.scale))))
 
 
+def _lamp_target(evidence):
+    """follow's brightness for this much evidence: --start at 0.5, exactly as
+    the visitor arrived, full at --full, and the faint glow at its mirror below
+    0.5, straight lines between. Evidence rarely gets near either end, so a
+    line over all of 0..1 would keep the lamps in a narrow band."""
+    span = max(args.full - 0.5, 0.01)
+    if evidence >= 0.5:
+        return min(1.0, args.start + (1.0 - args.start) * (evidence - 0.5) / span)
+    return max(0.0, args.start * (1.0 - (0.5 - evidence) / span))
+
+
 class Settle:
     """Turns the per-frame channels into one slow 0..1 score.
 
-    Rises only while the visitor's brain waves are calmer than when they
+    follow: the score eases toward a brightness that matches how calm the
+    visitor is right now, so the room breathes with them — a little calmer, a
+    little brighter, and back down when they tense up.
+
+    build: rises only while the visitor's brain waves are calmer than when they
     arrived, quickly at first and ever slower toward full, and falls the same
     way toward dark — fast enough that tensing up is visibly punished within a
     few seconds, slow enough that nobody can sprint it. The only way to win is
-    to be patient."""
+    to be patient. Left to run, though, it ends up at one end or the other: a
+    minute a little under the bias and it sat at dark through every calmer
+    moment after, so the lamps looked switched rather than dimmed."""
 
     def __init__(self):
         self.last_t = None      # deliberately not cleared by reset()
@@ -557,19 +586,27 @@ class Settle:
                     "evidence": None, "scores": rounded}
         evidence = sum(w * v for w, v in used) / total
 
-        # Scaled so both ends saturate at ±1. Each way closes a share of the
-        # distance left rather than a fixed amount: the light answers a visitor
-        # who is settling straight away and the last of it is slow to earn, and
-        # tensing up dims a bright room fast but never quite to dark. --up and
-        # --down are those shares per second at full strength, and merely
-        # returning to the arrival state gives a gentle negative drift.
-        gap = evidence - EVIDENCE_BIAS
-        drift = gap / (1.0 - EVIDENCE_BIAS) if gap >= 0 else gap / EVIDENCE_BIAS
-        drift = max(-1.0, min(1.0, drift))
-        if drift >= 0:
-            self.level += args.up * drift * (1.0 - self.level) * dt
+        if args.model == "follow":
+            # --up and --down are the share of the way there closed per second,
+            # so the lamps glide rather than track every wobble of the evidence
+            target = _lamp_target(evidence)
+            rate = args.up if target > self.level else args.down
+            self.level += (target - self.level) * (1.0 - math.exp(-rate * dt))
         else:
-            self.level += args.down * drift * self.level * dt
+            # Scaled so both ends saturate at ±1. Each way closes a share of the
+            # distance left rather than a fixed amount: the light answers a
+            # visitor who is settling straight away and the last of it is slow
+            # to earn, and tensing up dims a bright room fast but never quite to
+            # dark. --up and --down are those shares per second at full
+            # strength, and merely returning to the arrival state gives a gentle
+            # negative drift.
+            gap = evidence - EVIDENCE_BIAS
+            drift = gap / (1.0 - EVIDENCE_BIAS) if gap >= 0 else gap / EVIDENCE_BIAS
+            drift = max(-1.0, min(1.0, drift))
+            if drift >= 0:
+                self.level += args.up * drift * (1.0 - self.level) * dt
+            else:
+                self.level += args.down * drift * self.level * dt
         self.level = max(0.0, min(1.0, self.level))
         return {"settle": self.level, "session": elapsed, "phase": "live",
                 "evidence": evidence, "scores": rounded}
@@ -660,7 +697,8 @@ class Recording:
         self.write({"type": "meta", "label": label, "seconds": secs,
                     "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "settings": {k: getattr(args, k) for k in
-                                 ("anchor", "start", "up", "down", "bias", "window", "smooth")},
+                                 ("model", "anchor", "start", "up", "down", "full", "bias",
+                                  "window", "smooth")},
                     "weights": dict(WEIGHTS),
                     "steady": {"channels": STEADY_CHANNELS, "for": STEADY_FOR,
                                "drift": STEADY_DRIFT}})
@@ -909,7 +947,12 @@ class Muse:
         """The lamp curve, changed under a running session from the Brain
         page. A new start level also moves the lamps there now, so it can be
         judged by eye instead of waiting out another baseline window."""
-        if name not in ("start", "up", "down"):
+        if name == "model":
+            if value in MODELS:
+                args.model = value
+                log.info("lamps now %s", "follow calm" if value == "follow" else "build up")
+            return
+        if name not in ("start", "up", "down", "full"):
             return
         setattr(args, name, value)
         log.info("%s set to %.2f", name, value)
@@ -1541,6 +1584,8 @@ def _read_commands(loop, muse, stream):
         words = line.split()
         if words == ["reset"]:
             call = (muse.reset_baseline,)
+        elif len(words) == 3 and words[:2] == ["set", "model"]:
+            call = (muse.tune, "model", words[2])
         elif len(words) == 3 and words[0] == "set":
             try:
                 call = (muse.tune, words[1], float(words[2]))

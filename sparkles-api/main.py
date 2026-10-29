@@ -2290,6 +2290,8 @@ _BRAIN_PRESETS = {
 }
 _BRAIN_DEFAULTS = {"ppg": True, "anchor": 40.0, "start": 0.3, "up": 0.1, "down": 0.15,
                    "bias": 0.6, "minValue": 13, "maxValue": 200,
+                   # the lamps follow how calm someone is now, or build up over time
+                   "model": "follow", "full": 0.8,
                    # a USB dongle whenever one is plugged in, else the built-in
                    "adapter": "auto",
                    "weights": dict(_BRAIN_PRESETS["Brain waves"])}
@@ -2368,7 +2370,8 @@ async def _brain_spawn():
     s = _brain_config["settings"]
     muse = [sys.executable, "-u", os.path.join(_MUSE_DIR, "muse.py"), "--json",
             "--anchor", str(s["anchor"]), "--start", str(s["start"]), "--up", str(s["up"]),
-            "--down", str(s["down"]), "--bias", str(s["bias"])]
+            "--down", str(s["down"]), "--bias", str(s["bias"]),
+            "--model", s["model"], "--full", str(s["full"])]
     if s["ppg"]:
         muse.append("--ppg")
     if s.get("adapter"):
@@ -2554,10 +2557,13 @@ async def brain_tune(
     start: float | None = Query(default=None, ge=0.0, le=0.95),
     up: float | None = Query(default=None, ge=0.005, le=2.0),
     down: float | None = Query(default=None, ge=0.005, le=2.0),
+    full: float | None = Query(default=None, ge=0.55, le=1.0),
+    model: str | None = Query(default=None, pattern="^(follow|build)$"),
 ):
     """Change the lamp curve, for the page's sliders: kept for every later
     start, and handed to the running pipeline at once if there is one."""
-    changed = {name: value for name, value in (("start", start), ("up", up), ("down", down))
+    changed = {name: value for name, value in (("start", start), ("up", up), ("down", down),
+                                               ("full", full), ("model", model))
                if value is not None}
     _brain_config["settings"].update(changed)
     _brain_save()
