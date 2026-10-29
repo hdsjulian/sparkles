@@ -73,6 +73,7 @@ Every event frame has `{"event": "<name>", ...data}`.
 | `client_clap` | `clapId, boardId, clapDistance` | clap received from client |
 | `chirp_distance` | `boardId, slot, distance, kept, chirps` | one board's averaged distance to a chirp spot, sent as its batch finishes; a distance calibration sends the board's `update_board` right after it, so nothing is left for the end but the `done` |
 | `distance_wave` | `boards, seconds` | reply to `distance_wave`: how many boards were sent a blink and how long the wave takes; `boards` -1 when a chirp burst is running |
+| `idle_restart` | `line: str` | after 5 min without singing, MIDI or the headband, the master ran the last `breath`, `hearth`, `bioluminescence` or `candle_all` command again; `line` is that command. Kept in NVS, forgotten on `animation_off` or `animate_toggle` |
 | `num_devices` | `numDevices: int` | old firmware's 5 s count, now part of `status` |
 | `sync_status` | `status: str` | sync progress |
 | `midi_params` | `minVal, maxVal, ...` | MIDI params response |

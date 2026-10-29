@@ -56,7 +56,12 @@ unsigned long lastTick = 0;
 
 #define SLEEP_BROADCAST_INTERVAL_MS 1000
 #define SLEEP_BROADCAST_DURATION_MS (5 * 60 * 1000)  // 5 minutes in ms
-#define MIDI_IDLE_ANIMATION_MS (4 * 60 * 1000)  // 4 minutes of no MIDI before the idle animation resumes
+#define MIDI_IDLE_ANIMATION_MS (5 * 60 * 1000)  // 5 minutes of no singing, MIDI or headband before the animation comes back
+
+// The command that started the last breath, hearth, bioluminescence or candle,
+// started again by that idle timeout: singing, MIDI and the headband each take
+// the lamps over and leave them dark. Empty: the idle loop, or nothing at all.
+static char lastAmbientCmd[512] = "";
 
 static TaskHandle_t sleepBroadcastTaskHandle = NULL;
 static TaskHandle_t sleepTestTaskHandle = NULL;
@@ -351,6 +356,20 @@ static void handleSerialCommand(const char* line) {
     if (err) return;
 
     const char* cmd = doc["cmd"] | "";
+
+    // kept in prefs too, a reboot shouldn't bring back the idle loop instead
+    if ((strcmp(cmd, "breath") == 0 || strcmp(cmd, "hearth") == 0 || strcmp(cmd, "bioluminescence") == 0 ||
+         strcmp(cmd, "candle_all") == 0) && (doc["boardId"] | -1) < 0) {
+        if (strcmp(lastAmbientCmd, line) != 0) {
+            strlcpy(lastAmbientCmd, line, sizeof(lastAmbientCmd));
+            prefs.putString("ambient", lastAmbientCmd);
+        }
+    } else if (strcmp(cmd, "animation_off") == 0 || strcmp(cmd, "animate_toggle") == 0) {
+        if (lastAmbientCmd[0]) {
+            lastAmbientCmd[0] = '\0';
+            prefs.remove("ambient");
+        }
+    }
 
     if (strcmp(cmd, "set_log_level") == 0) {
         int level = doc["level"] | 0;
@@ -1198,6 +1217,7 @@ void setup()
     }
     msgHandler.setSpeakerDelayUs(prefs.getInt("speakerDelay", 0));
     msgHandler.setSoundSpeed(prefs.getFloat("soundSpeed", 343.0f));
+    prefs.getString("ambient", "").toCharArray(lastAmbientCmd, sizeof(lastAmbientCmd));
     if (prefs.isKey("sleepH")) {
         msgHandler.setSleepTime(prefs.getInt("sleepH"), prefs.getInt("sleepM"), prefs.getInt("sleepS"));
         msgHandler.setWakeupTime(prefs.getInt("wakeH"), prefs.getInt("wakeM"), prefs.getInt("wakeS"));
@@ -1333,9 +1353,20 @@ void loop()
         }
 
         if (millis() - msgHandler.getLastMidiTime() > MIDI_IDLE_ANIMATION_MS && msgHandler.getLastMidiTime() > 0) {
-            ESP_LOGI("MSG", "No MIDI message for %d minutes, resuming the idle animation", MIDI_IDLE_ANIMATION_MS / 60000);
-            msgHandler.resumeAnimationLoop();
             msgHandler.setLastMidiTime(0);
+            if (lastAmbientCmd[0]) {
+                LOG_I("MSG", "Nothing played for %d minutes, starting the last animation again", MIDI_IDLE_ANIMATION_MS / 60000);
+                char line[sizeof(lastAmbientCmd)];
+                strlcpy(line, lastAmbientCmd, sizeof(line));   // the command stores itself again
+                handleSerialCommand(line);
+                JsonDocument r;   // so the pi's log shows it happened
+                r["event"] = "idle_restart";
+                r["line"]  = line;
+                serialSendDoc(r);
+            } else {
+                ESP_LOGI("MSG", "No MIDI message for %d minutes, resuming the idle animation", MIDI_IDLE_ANIMATION_MS / 60000);
+                msgHandler.resumeAnimationLoop();
+            }
         }
     }
 

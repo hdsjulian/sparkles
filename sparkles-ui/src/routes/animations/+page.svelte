@@ -259,6 +259,10 @@
     <h1 class="page-title" style="margin-bottom:0;">Animations</h1>
     <button class="btn btn-ghost" on:click={() => commandAnimationOff()}>All Off</button>
   </div>
+  <p style="font-size:0.85rem;color:var(--color-text-muted);margin:-0.25rem 0 1rem;">
+    Singing, MIDI and the headband take the lamps over. After 5 minutes without any of them, the last
+    Bioluminescence, Candle, Hearth or Breath started here starts again. All Off forgets it.
+  </p>
 
   {#if error}
     <div class="status-msg error">{error}</div>
