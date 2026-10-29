@@ -1,6 +1,7 @@
 <script>
   import { setSyncAsyncParams, commandStrobeAll, commandBatteryBlinkAll, commandAnimationOff, commandBreath, commandBioluminescence, commandCandleAll, commandHearth } from '$lib/api.js';
   import HueSatPicker from '$lib/components/HueSatPicker.svelte';
+  import DistanceWave from '$lib/components/DistanceWave.svelte';
 
   let error = '';
   let successMsg = '';
@@ -463,19 +464,20 @@
   <div class="card" style="margin-bottom:1.25rem;">
     <div class="card-title">Breath</div>
     <p style="font-size:0.85rem;color:var(--color-text-muted);margin-bottom:0.75rem;">
-      All lamps fade in and out like breathing. Lamps farther from center start slightly later, creating a ripple across the forest.
+      All lamps fade in and out like breathing. Lamps farther from the chirp spot start later, by up to the spread, so the ripple runs outward from it.
     </p>
     <HueSatPicker bind:hue={breath.hue} bind:saturation={breath.saturation} brightness={breath.brightness} />
     <div class="form-row">
       <div class="form-group"><label>Cycle (ms)</label><input type="number" min="500" max="30000" step="500" bind:value={breath.cycleDuration} /></div>
       <div class="form-group"><label>Spread (ms)</label><input type="number" min="0" max="10000" step="250" bind:value={breath.spreadDelay} /></div>
       <div class="form-group"><label>Brightness</label><input type="number" min="0" max="255" bind:value={breath.brightness} /></div>
-      <div class="form-group"><label>Reps (0=∞)</label><input type="number" min="0" max="999" bind:value={breath.repetitions} /></div>
     </div>
     <button class="btn {breathActive ? 'btn-warning' : 'btn-primary'}" on:click={toggleBreath}>
       {breathActive ? 'Stop Breath' : 'Start Breath'}
     </button>
   </div>
+
+  <DistanceWave card />
 
   <!-- Good Morning / Good Night -->
   <div class="card">

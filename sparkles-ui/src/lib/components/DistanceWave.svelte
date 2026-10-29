@@ -3,6 +3,8 @@
 
   // a burst is running: the master would turn the wave down
   export let running = false;
+  // a card of its own, on the animations page; otherwise a section of the calibration card
+  export let card = false;
 
   let speed = 1;
   let duration = 200;
@@ -27,8 +29,8 @@
   }
 </script>
 
-<div class="wave">
-  <div class="title">Distance wave</div>
+<div class:card class:wave={!card}>
+  <div class={card ? 'card-title' : 'title'}>Distance wave</div>
   <p class="hint">
     Every lamp flashes once as a ring moving out from the chirp spot passes it, so one that flashes
     out of turn has a wrong distance. Stops whatever is playing; lamps without a distance stay dark.
@@ -57,6 +59,10 @@
     margin-top: 1.1rem;
     padding-top: 0.9rem;
     border-top: 1px solid var(--color-border);
+  }
+
+  .card {
+    margin-bottom: 1.25rem;
   }
 
   .title {

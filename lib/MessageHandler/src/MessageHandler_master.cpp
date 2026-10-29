@@ -1374,7 +1374,7 @@ void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, 
         refuse("a resync is still running — chirp again once it is done");
         return;
     }
-    stopDistanceWave();   // no flashes while the boards listen
+    stopWave();   // no flashes while the boards listen
     // nothing is running to read these, so they are set here: no list is every board
     burstSubset = boardCount > 0;
     burstIdCount = 0;
@@ -1438,35 +1438,62 @@ void MessageHandler::recalibrateDistances(const int* boards, int count) {
     startChirpBurstTask(CMD_CONTINUE_DISTANCE_CALIBRATION, 0, 0.0f, 0.0f, true, -1, boards, count);
 }
 
-// The wave in flight: boards nearest first, each with the time it flashes.
+// A wave in flight: boards nearest the chirp spot first, each with its own
+// start time, and the animation they are all sent.
+static message_animation waveAnim;
 static int waveIds[NUM_DEVICES];
 static unsigned long long waveDue[NUM_DEVICES];
 static int waveCount = 0;
-static int waveDuration = 200;
-static int waveBrightness = 255;
 static TaskHandle_t waveHandle = NULL;
 static volatile bool waveStop = false;
 // a client takes a start more than 5 s ahead for a stale clock and starts at
-// once, so each board hears of its flash only this long before
+// once, so each board hears of its start only this long before
 static constexpr unsigned long long WAVE_SEND_AHEAD_US = 2000000ULL;
 
-static void runDistanceWave(void* p) {
+static void runWave(void* p) {
     MessageHandler* handler = (MessageHandler*)p;
     for (int k = 0; k < waveCount && !waveStop; k++) {
         while (!waveStop && esp_timer_get_time() + WAVE_SEND_AHEAD_US < waveDue[k]) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         if (waveStop) break;
-        message_animation a{};
-        a.animationType = BLINK;
-        a.animationParams.blink.brightness  = waveBrightness;
-        a.animationParams.blink.duration    = waveDuration;
-        a.animationParams.blink.repetitions = 1;
-        a.animationParams.blink.startTime   = waveDue[k];
+        message_animation a = waveAnim;
+        if (a.animationType == BREATH) a.animationParams.breath.startTime = waveDue[k];
+        else a.animationParams.blink.startTime = waveDue[k];
         handler->sendAnimation(a, waveIds[k]);
     }
     waveHandle = NULL;
     vTaskDelete(NULL);
+}
+
+// Sends `anim` board by board, each starting `usPerMetre` later for every metre
+// it stands from the chirp spot. Boards without a distance start first when
+// `unmeasuredToo`, otherwise they are left out. Gives how many boards it sends to.
+int MessageHandler::startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo) {
+    stopWave();
+    const unsigned long long start = esp_timer_get_time() + 1000000ULL;
+    waveAnim = anim;
+    waveCount = 0;
+    for (int i = 0; i < NUM_DEVICES; i++) {
+        if (memcmp(addressList[i].address, emptyAddress, 6) == 0) continue;
+        float d = addressList[i].distanceFromCenter;
+        if (d <= 0.0f) {
+            if (!unmeasuredToo) continue;
+            d = 0.0f;
+        }
+        const unsigned long long due = start + (unsigned long long)(d * usPerMetre);
+        int k = waveCount++;
+        for (; k > 0 && waveDue[k - 1] > due; k--) {
+            waveDue[k] = waveDue[k - 1];
+            waveIds[k] = waveIds[k - 1];
+        }
+        waveDue[k] = due;
+        waveIds[k] = i;
+    }
+    if (waveCount > 0) {
+        xTaskCreatePinnedToCore(runWave, "wave", 4096, this, 2, &waveHandle, 0);
+    }
+    return waveCount;
 }
 
 // Every board with a distance flashes once, when a ring moving out from the
@@ -1477,31 +1504,31 @@ static void runDistanceWave(void* p) {
 int MessageHandler::sendDistanceWave(float speed, int duration, int brightness) {
     if (distCalHandle != NULL) return -1;   // the boards are listening for chirps
     setAnimationLoopEnabled(false);
-    stopAllAnimations();                    // and any wave still going
-    const unsigned long long start = esp_timer_get_time() + 1000000ULL;
-    waveCount = 0;
-    for (int i = 0; i < NUM_DEVICES; i++) {
-        if (memcmp(addressList[i].address, emptyAddress, 6) == 0) continue;
-        const float d = addressList[i].distanceFromCenter;
-        if (d <= 0.0f) continue;
-        const unsigned long long due = start + (unsigned long long)(d / speed * 1000000.0f);
-        int k = waveCount++;
-        for (; k > 0 && waveDue[k - 1] > due; k--) {
-            waveDue[k] = waveDue[k - 1];
-            waveIds[k] = waveIds[k - 1];
-        }
-        waveDue[k] = due;
-        waveIds[k] = i;
-    }
-    waveDuration = duration;
-    waveBrightness = brightness;
-    if (waveCount > 0) {
-        xTaskCreatePinnedToCore(runDistanceWave, "distanceWave", 4096, this, 2, &waveHandle, 0);
-    }
-    return waveCount;
+    stopAllAnimations();
+    message_animation a{};
+    a.animationType = BLINK;
+    a.animationParams.blink.brightness  = brightness;
+    a.animationParams.blink.duration    = duration;
+    a.animationParams.blink.repetitions = 1;
+    return startWave(a, 1000000.0f / speed, false);
 }
 
-void MessageHandler::stopDistanceWave() {
+// The clients' own ripple runs inward: each adds its share of the spread to its
+// phase, which puts the farthest ahead. Started board by board instead, the
+// farthest last, it runs outward, the way the breath was meant to.
+void MessageHandler::sendBreath(message_animation anim) {
+    const float maxDist = getMaxDistanceFromCenter();
+    const float usPerMetre = maxDist > 0.0f ? anim.animationParams.breath.spreadDelay * 1000.0f / maxDist : 0.0f;
+    anim.animationParams.breath.spreadDelay = 0;
+    // a breath that ends returns from its task, and that reboots the client
+    anim.animationParams.breath.repetitions = 0;
+    if (startWave(anim, usPerMetre, true) == 0) {
+        anim.animationParams.breath.startTime = esp_timer_get_time() + 1000000ULL;
+        sendAnimation(anim, -1);   // no list to go by: all in step
+    }
+}
+
+void MessageHandler::stopWave() {
     if (waveHandle == NULL) return;
     waveStop = true;
     for (int i = 0; i < 50 && waveHandle != NULL; i++) {
@@ -1585,7 +1612,7 @@ void MessageHandler::stopAllAnimations() {
     // this every night and ambient has to come back at wake. Only the explicit
     // user-facing stops clear it, via setAnimationLoopEnabled(false).
     stopAnimationLoop();
-    stopDistanceWave();
+    stopWave();
     ESP_LOGI("MSG", "Stopping all animations");
     // zero-initialised: the params ride along to every client, and garbage in
     // startTime made clients schedule the OFF absurdly far out and never darken
