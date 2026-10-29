@@ -24,6 +24,11 @@ if [ "$1" = "--firmware" ]; then
 fi
 
 PI="${1:-${PI_HOST:-julian@sparkles.local}}"
+# sparkles.local needs mDNS to get through; on the Pi's own hotspot it is 10.42.0.1
+if [ -z "$1" ] && [ -z "$PI_HOST" ] && ! nc -z -G 5 sparkles.local 22 >/dev/null 2>&1; then
+    echo "note: sparkles.local not answering, trying 10.42.0.1"
+    PI=julian@10.42.0.1
+fi
 # Hardcoded on purpose, same as the sudo password in update.sh: local
 # installation, and being prompted twice a deploy is the actual cost here.
 # Override with PI_PASS. `ssh-copy-id "$PI"` once would retire this entirely.
@@ -31,15 +36,29 @@ PI_PASS="${PI_PASS:-raspi}"
 # the web ui's admin, which starts the board updates; override with ADMIN_PASS
 ADMIN_PASS="${ADMIN_PASS:-admin}"
 
+# a Pi this mac has not seen under that name is taken on first sight: sshpass
+# can't answer ssh's question about it and gave up without a word
+SSH_OPTS=(-o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new)
 if command -v sshpass >/dev/null 2>&1; then
-    SSH=(sshpass -p "$PI_PASS" ssh)
-    SCP=(sshpass -p "$PI_PASS" scp)
+    SSH=(sshpass -p "$PI_PASS" ssh "${SSH_OPTS[@]}")
+    SCP=(sshpass -p "$PI_PASS" scp "${SSH_OPTS[@]}")
 else
     echo "note: sshpass not installed — you will be prompted for the password"
     echo "      brew install hudochenkov/sshpass/sshpass   (or run ssh-copy-id $PI once)"
-    SSH=(ssh)
-    SCP=(scp)
+    SSH=(ssh "${SSH_OPTS[@]}")
+    SCP=(scp "${SSH_OPTS[@]}")
 fi
+
+# sshpass prints nothing when it gives up, only its exit code says why
+explain() {
+    case "$1" in
+        5)   echo "FAILED: the Pi turned the password down, set PI_PASS" ;;
+        6)   echo "FAILED: ssh wanted the Pi's host key confirmed: run  ssh $PI  once and answer yes" ;;
+        255) echo "FAILED: ssh could not get to $PI, see above. On the Sparkles wifi? Or pass julian@10.42.0.1" ;;
+        *)   echo "FAILED with exit code $1" ;;
+    esac
+    exit "$1"
+}
 REPO="$(cd "$(dirname "$0")" && pwd)"
 BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
 BUNDLE=/tmp/sparkles-update.bundle
@@ -63,9 +82,9 @@ echo "=== Bundling $BRANCH ==="
 git -C "$REPO" bundle create "$BUNDLE" "$BRANCH"
 
 echo "=== Copying bundle to $PI ==="
-"${SCP[@]}" "$BUNDLE" "$PI:/tmp/sparkles-update.bundle"
+"${SCP[@]}" "$BUNDLE" "$PI:/tmp/sparkles-update.bundle" || explain $?
 if [ "$FIRMWARE" = "1" ]; then
-    "${SCP[@]}" -r "$FW" "$PI:/tmp/"
+    "${SCP[@]}" -r "$FW" "$PI:/tmp/" || explain $?
 fi
 
 FLASH=""
@@ -102,7 +121,7 @@ echo "=== Pulling bundle + running update.sh on $PI ==="
     cp sparkles-api/auth_config.yaml sparkles-api/auth_config.local.yaml && \
     git checkout -- sparkles-api/auth_config.yaml; \
   fi && \
-  git pull /tmp/sparkles-update.bundle '$BRANCH' && $FLASH bash ~/sparkles/update.sh$FLASHED"
+  git pull /tmp/sparkles-update.bundle '$BRANCH' && $FLASH bash ~/sparkles/update.sh$FLASHED" || explain $?
 
 if [ "$FIRMWARE" != "1" ]; then
     echo "=== Done. Firmware untouched; push_to_pi.sh --firmware flashes the master and updates the boards"
