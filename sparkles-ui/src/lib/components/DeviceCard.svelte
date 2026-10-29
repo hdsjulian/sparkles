@@ -147,6 +147,11 @@
       <div class="stat-label">Battery</div>
     </div>
     <div class="stat">
+      <!-- 0 until a distance calibration has measured the board -->
+      <div class="stat-value">{device.distance > 0 ? device.distance.toFixed(2) : '—'}</div>
+      <div class="stat-label">Distance (m)</div>
+    </div>
+    <div class="stat">
       <div class="stat-value">{device.delay ?? '—'}</div>
       <div class="stat-label">Delay (ms)</div>
     </div>
