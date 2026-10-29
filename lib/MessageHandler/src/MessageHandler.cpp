@@ -69,8 +69,8 @@ void MessageHandler::pushToRecvQueue(const esp_now_recv_info *mac, const uint8_t
 }
 
 
-void MessageHandler::pushToSendQueue(message_data& msg) {
-    if (xQueueSend(sendQueue, &msg, pdMS_TO_TICKS(200)) != pdTRUE) {
+void MessageHandler::pushToSendQueue(message_data& msg, TickType_t wait) {
+    if (xQueueSend(sendQueue, &msg, wait) != pdTRUE) {
         ESP_LOGE("MSG", "Send queue full, message dropped");
     }
 }

@@ -65,7 +65,7 @@ Every event frame has `{"event": "<name>", ...data}`.
 |-------|------|-------------|
 | `address_list` | `numDevices, addresses: [{id,address,status,batteryPercentage,distance,xpos,ypos,lastUpdateTime,timerOffset,delay}]` | full address list |
 | `update_board` | same address object | single board updated — sent when it changes, no longer repeated every 5 s |
-| `status` | `boards, active, animating, animation, heap, minHeap, uptime, speakerDelay, soundSpeed, dropped` | the master's one line every 5 s; `dropped` counts lines its serial queue had no room for |
+| `status` | `boards, active, animating, animation, heap, minHeap, uptime, speakerDelay, soundSpeed, dropped, music` | the master's one line every 5 s; `dropped` counts lines its serial queue had no room for; `music` is s since the last singing, MIDI or headband frame, -1 for none (under 2, every other animation is held back) |
 | `speaker_delay` | `us: int` | reply to `set_speaker_delay` |
 | `sound_speed` | `mps: float` | reply to `set_sound_speed` |
 | `animate_status` | `status: bool, animation` | reply to `get_animate_status` / `animate_toggle` |
@@ -75,6 +75,7 @@ Every event frame has `{"event": "<name>", ...data}`.
 | `chirp_distance` | `boardId, slot, distance, kept, chirps` | one board's averaged distance to a chirp spot, sent as its batch finishes; a distance calibration sends the board's `update_board` right after it, so nothing is left for the end but the `done` |
 | `distance_wave` | `boards, seconds` | reply to `distance_wave`: how many boards were sent a blink and how long the wave takes; `boards` -1 when a chirp burst is running |
 | `idle_restart` | `line: str` | after 5 min without singing, MIDI or the headband, the master ran the last `breath`, `hearth`, `bioluminescence` or `candle_all` command again; `line` is that command. Kept in NVS, forgotten on `animation_off` or `animate_toggle` |
+| `unacked` | `boardId, address, msg` | an animation (`msg` 5) or config (`msg` 13) sent to one board that it never acknowledged, after the radio's retries |
 | `num_devices` | `numDevices: int` | old firmware's 5 s count, now part of `status` |
 | `sync_status` | `status: str` | sync progress |
 | `midi_params` | `minVal, maxVal, ...` | MIDI params response |

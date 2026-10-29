@@ -1359,6 +1359,10 @@ void loop()
             r["speakerDelay"] = msgHandler.getSpeakerDelayUs();
             r["soundSpeed"]   = msgHandler.getSoundSpeed();
             r["dropped"]      = serialDroppedLines();
+            // s since the last singing, MIDI or headband frame, -1 for none; while it
+            // is under 2 the music holds every other animation back
+            const unsigned long long lastMusic = msgHandler.getLastMidiTime();
+            r["music"]        = lastMusic > 0 ? (long)((millis() - lastMusic) / 1000) : -1;
             serialSendDoc(r);
         }
 

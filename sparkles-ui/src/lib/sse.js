@@ -6,6 +6,7 @@ import {
   animateStatus,
   currentAnimationName,
   isLasting,
+  musicAgo,
   calibrationStatus,
   distanceStatus,
   positionStatus,
@@ -110,6 +111,7 @@ export function setupSSE() {
       animateStatus.set(s.animating ? 'true' : 'false');
       animating.set(!!s.animating || isLasting(s.animation));
       if (s.animation) currentAnimationName.set(s.animation);
+      if (typeof s.music === 'number') musicAgo.set(s.music);
       if (typeof s.boards === 'number') numDevices.set(s.boards);
     } catch (err) { console.warn('SSE status parse error:', err); }
   });

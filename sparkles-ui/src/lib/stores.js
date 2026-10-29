@@ -10,6 +10,8 @@ export const animating = writable(false);
 // shimmer or midi: the master keeps naming them long after the singing stopped
 const LASTING = new Set(['breath', 'hearth', 'bioluminescence', 'candle']);
 export const isLasting = (animation) => LASTING.has(animation);
+// s since the master last had singing, MIDI or headband, -1 for none
+export const musicAgo = writable(-1);
 
 // Number of active devices reported by SSE
 export const numDevices = writable(0);

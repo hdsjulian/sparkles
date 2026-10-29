@@ -550,6 +550,23 @@ void MessageHandler::handleReceive() {
     }
 }
 
+// The unicast handleSend is waiting on; onDataSent clears it on the ack, or when
+// the last retry failed.
+static volatile bool unicastPending = false;
+static volatile bool unicastAcked = false;
+static uint8_t unicastPendingMac[6];
+
+static void emitUnacked(const uint8_t* mac, int messageType, int boardId) {
+    JsonDocument doc;
+    doc["event"]   = "unacked";
+    doc["boardId"] = boardId;
+    doc["msg"]     = messageType;
+    char m[18];
+    snprintf(m, sizeof(m), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    doc["address"] = m;
+    serialSend(doc);
+}
+
 void MessageHandler::handleSend() {
     message_data messageData;
     while(true) {
@@ -560,20 +577,37 @@ void MessageHandler::handleSend() {
                 animationEnum t = messageData.payload.animation.animationType;
                 if (t != OFF && t != MIDI && t != BACKGROUND_SHIMMER) continue;
             }
-            if (memcmp(messageData.targetAddress, broadcastAddress, 6) != 0) {
+            const bool unicast = memcmp(messageData.targetAddress, broadcastAddress, 6) != 0;
+            if (unicast) {
                 addPeer(messageData.targetAddress);
+                memcpy(unicastPendingMac, messageData.targetAddress, 6);
+                unicastAcked = false;
+                unicastPending = true;
             }
             WiFi.macAddress(messageData.senderAddress);
-            switch (messageData.messageType) {
-                case MSG_LOG:
-                case MSG_OTA_REQUEST: // the credentials do not fit the compat size
-                    esp_now_send(messageData.targetAddress, (uint8_t *) &messageData, sizeof(messageData));
-                    break;
-                default:
-                    esp_now_send(messageData.targetAddress, (uint8_t *) &messageData, ESPNOW_CLIENT_COMPAT_SIZE);
-                    break;
-            }        
-            if (memcmp(messageData.targetAddress, broadcastAddress, 6) != 0) {
+            // the credentials do not fit the compat size
+            const size_t len = (messageData.messageType == MSG_LOG || messageData.messageType == MSG_OTA_REQUEST)
+                ? sizeof(messageData) : ESPNOW_CLIENT_COMPAT_SIZE;
+            // A breath or wave starting board by board sends a hundred unicasts at
+            // once: the radio's queue filled and the rest went nowhere without a
+            // word. Each now waits for room, and for its ack before the next.
+            esp_err_t r = esp_now_send(messageData.targetAddress, (uint8_t *) &messageData, len);
+            for (int tries = 0; r == ESP_ERR_ESPNOW_NO_MEM && tries < 20; tries++) {
+                vTaskDelay(pdMS_TO_TICKS(5));
+                r = esp_now_send(messageData.targetAddress, (uint8_t *) &messageData, len);
+            }
+            if (unicast) {
+                for (int i = 0; i < 50 && unicastPending && r == ESP_OK; i++) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                }
+                unicastPending = false;
+                if (!unicastAcked && (messageData.messageType == MSG_ANIMATION || messageData.messageType == MSG_CONFIG_DATA)) {
+                    int boardId = -1;
+                    for (int i = 0; i < NUM_DEVICES; i++) {
+                        if (memcmp(addressList[i].address, messageData.targetAddress, 6) == 0) { boardId = i; break; }
+                    }
+                    emitUnacked(messageData.targetAddress, messageData.messageType, boardId);
+                }
                 removePeer(messageData.targetAddress);
             }
         }
@@ -582,6 +616,10 @@ void MessageHandler::handleSend() {
 
 void MessageHandler::onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
     MessageHandler& instance = getInstance();
+    if (unicastPending && memcmp(mac_addr, unicastPendingMac, 6) == 0) {
+        unicastAcked = status == ESP_NOW_SEND_SUCCESS;
+        unicastPending = false;
+    }
     if (status == ESP_NOW_SEND_SUCCESS) {
         instance.recordTxDelay(mac_addr);
         if (instance.getSettingTimer() == true) {
@@ -697,7 +735,7 @@ void MessageHandler::sendSystemStatus() {
     pushToSendQueue(message);
 }
 
-void MessageHandler::sendAnimation(message_animation animationMessage, int addressId) {
+void MessageHandler::sendAnimation(message_animation animationMessage, int addressId, TickType_t queueWait) {
     lastAnimationType = animationMessage.animationType;
     message_data message;
     message.messageType = MSG_ANIMATION;
@@ -721,7 +759,7 @@ void MessageHandler::sendAnimation(message_animation animationMessage, int addre
             ESP_LOGW("MSG", "esp_now_send failed: %d (TX queue full under shimmer load?)", r);
         }
     } else {
-        pushToSendQueue(message);
+        pushToSendQueue(message, queueWait);
     }
 }
 // Distance mode 2: the louder the singing, the farther out the shimmer reaches.
@@ -1510,7 +1548,7 @@ static void runWave(void* p) {
         message_animation a = waveAnim;
         if (a.animationType == BREATH) a.animationParams.breath.startTime = waveDue[k];
         else a.animationParams.blink.startTime = waveDue[k];
-        handler->sendAnimation(a, waveIds[k]);
+        handler->sendAnimation(a, waveIds[k], pdMS_TO_TICKS(3000));   // a full queue mustn't drop a board
     }
     waveStop = false;
     waveHandle = NULL;
@@ -1522,7 +1560,8 @@ static void runWave(void* p) {
 // `unmeasuredToo`, otherwise they are left out. Gives how many boards it sends to.
 int MessageHandler::startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo) {
     stopWave();
-    const unsigned long long start = esp_timer_get_time() + 1000000ULL;
+    // every board acked one after the other takes a moment, the nearest have to make it
+    const unsigned long long start = esp_timer_get_time() + 2000000ULL;
     waveAnim = anim;
     waveCount = 0;
     for (int i = 0; i < NUM_DEVICES; i++) {

@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { devices, animating, numDevices, syncStatus, animateStatus, currentAnimationName, deviceListError, deviceHealth, healthCheck, isLasting } from '$lib/stores.js';
+  import { devices, animating, numDevices, syncStatus, animateStatus, currentAnimationName, deviceListError, deviceHealth, healthCheck, isLasting, musicAgo } from '$lib/stores.js';
   import {
     getAddressList,
     getSystemInfo,
@@ -239,6 +239,12 @@
       <div class="reading" style="font-size:1.1rem; color: {$animating ? 'var(--color-ok)' : 'var(--color-text-muted)'}">
         {$animating ? ($currentAnimationName || 'Running') : 'Off'}
       </div>
+      <!-- while it comes in, the master holds every other animation back -->
+      {#if $musicAgo >= 0 && $musicAgo < 60}
+        <div style="font-size:0.75rem; color: var(--color-mid); margin-top:0.25rem;">
+          sound, MIDI or headband {$musicAgo < 3 ? 'has the lamps' : `${$musicAgo} s ago`}
+        </div>
+      {/if}
     </div>
     <div class="card stat-card">
       <div class="card-title">Master MAC</div>

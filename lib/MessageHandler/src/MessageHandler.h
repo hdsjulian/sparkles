@@ -38,7 +38,7 @@ public:
     static void onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status);
     static void onDataRecv(const esp_now_recv_info *mac, const uint8_t *incomingData, int len);
     void pushToRecvQueue(const esp_now_recv_info *mac, const uint8_t *incomingData, int len);
-    void pushToSendQueue(message_data& msg);
+    void pushToSendQueue(message_data& msg, TickType_t wait = pdMS_TO_TICKS(200));
     Version version;
 
 
@@ -217,7 +217,7 @@ public:
     int addPeer(uint8_t * address);
     bool addressAnnounced = false;
     volatile bool staggerAnnounce = false; // set by CMD_REANNOUNCE, consumed by the announce task
-    void sendAnimation(message_animation animationMessage, int addressId);
+    void sendAnimation(message_animation animationMessage, int addressId, TickType_t queueWait = pdMS_TO_TICKS(200));
     //helpers
 
     void printAllAddresses();
