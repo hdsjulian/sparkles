@@ -1287,6 +1287,21 @@ void MessageHandler::sendDistances() {
     writeStructsToFile(addressList, NUM_DEVICES, "/clientAddress");
 }
 
+// A distance typed in by hand, for a board the chirps got wrong or never reached.
+// The board learns its own, every board the farthest, and the pi sees it at once.
+void MessageHandler::setBoardDistance(int boardId, float distance) {
+    if (boardId < 0 || boardId >= NUM_DEVICES) return;
+    if (memcmp(addressList[boardId].address, emptyAddress, 6) == 0) return;
+    addressList[boardId].distanceFromCenter = distance > 0.0f ? distance : 0.0f;
+    message_data configMessage = createConfigMessage(boardId);
+    pushToSendQueue(configMessage);
+    message_data maxDistMsg = createCommandMessage(CMD_SET_MAX_DISTANCE, true);
+    maxDistMsg.payload.command.param = getMaxDistanceFromCenter();
+    pushToSendQueue(maxDistMsg);
+    writeStructsToFile(addressList, NUM_DEVICES, "/clientAddress");
+    serialEmitBoard(boardId, addressList[boardId]);
+}
+
 void MessageHandler::calculateDistances() {
     for (int i = 0; i < NUM_DEVICES; i++) {
         if (memcmp(addressList[i].address, emptyAddress, 6) == 0) {

@@ -17,7 +17,7 @@ logger = logging.getLogger("sparkles")
 class DistanceResults:
     def __init__(self, path: str):
         self.path = path
-        self.boards = {}      # boardId -> {distance, kept, chirps, at, accepted}
+        self.boards = {}      # boardId -> {distance, kept, chirps, at, accepted, [manual]}
         self.started = None   # when the last full run began
         self._load()
 
@@ -64,6 +64,15 @@ class DistanceResults:
             "distance": 0.0, "kept": 0, "chirps": 0, "at": None, "accepted": False,
         })
         entry["accepted"] = bool(accepted)
+        self._save()
+
+    def set_by_hand(self, board_id: int, distance: float):
+        """A distance typed in replaces whatever the chirps made of it, until the
+        board is measured again."""
+        self.boards[int(board_id)] = {
+            "distance": float(distance), "kept": 0, "chirps": 0,
+            "at": time.time(), "accepted": False, "manual": True,
+        }
         self._save()
 
     def clear(self):

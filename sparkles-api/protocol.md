@@ -18,6 +18,7 @@ Every command frame has at minimum `{"cmd": "<name>", ...params}`.
 | `sync` | `index: int` | sync one board |
 | `sync_all` | — | sync all boards |
 | `submit_positions` | `boardId, xpos, ypos` | set board position |
+| `set_distance` | `boardId, distance` | a board's distance by hand, in m, 0 for none. Saved with the address list, sent to the board, the new farthest to every board, answered with its `update_board` |
 | `set_time` | `year, month, day, hours, minutes, seconds` | set RTC |
 | `set_sleep_time` | `hours, minutes, seconds` | schedule sleep |
 | `set_sound_speed` | `mps: float` | speed of sound for turning flight times into distances, from the air temperature on the pi; kept in NVS, re-sent on every connect, answered with `sound_speed` |

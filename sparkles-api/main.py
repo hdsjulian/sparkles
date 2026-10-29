@@ -1218,6 +1218,15 @@ async def distance_accept(boardId: int = Query(..., ge=0, lt=_MAX_BOARDS), accep
     return _ok()
 
 
+@app.get("/setDistance")
+async def set_distance(boardId: int = Query(..., ge=0, lt=_MAX_BOARDS), distance: float = Query(..., ge=0, le=500)):
+    """A board's distance typed in by hand, for one the chirps got wrong or never
+    reached. 0 takes its distance away."""
+    _send({"cmd": "set_distance", "boardId": boardId, "distance": distance})
+    distance_results.set_by_hand(boardId, distance)
+    return _ok(f"Lamp {boardId}: {distance:.2f} m")
+
+
 @app.get("/commandDistanceWave")
 async def command_distance_wave(
     speed: float = Query(default=1.0, gt=0, le=20, description="m/s"),

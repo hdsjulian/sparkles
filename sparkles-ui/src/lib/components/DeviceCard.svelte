@@ -1,5 +1,5 @@
 <script>
-  import { commandBlink, commandSync, submitPositions, removeDevice, commandResetClient, commandHealthPing } from '$lib/api.js';
+  import { commandBlink, commandSync, submitPositions, removeDevice, commandResetClient, commandHealthPing, setDistance } from '$lib/api.js';
 
   export let device;
   // last client_health reply for this board, undefined until it has answered one
@@ -18,6 +18,16 @@
     xPos = device.xpos ?? 0;
     yPos = device.ypos ?? 0;
     zPos = device.zpos ?? 0;
+  }
+
+  // refilled only when the distance itself changes: every battery or sync
+  // update would otherwise wipe what is being typed
+  const metres = (d) => (d > 0 ? +d.toFixed(2) : '');
+  let distanceInput = metres(device.distance);
+  let shownDistance = device.distance;
+  $: if (device.distance !== shownDistance) {
+    shownDistance = device.distance;
+    distanceInput = metres(device.distance);
   }
 
   function formatMac(addr) {
@@ -61,6 +71,23 @@
       setTimeout(() => { successMsg = ''; }, 2000);
     } catch (e) {
       error = `Submit failed: ${e.message}`;
+    }
+  }
+
+  async function handleSetDistance() {
+    error = '';
+    successMsg = '';
+    const d = distanceInput === '' ? 0 : Number(distanceInput);
+    if (!(d >= 0 && d <= 500)) {
+      error = 'Distance 0–500 m, empty for none';
+      return;
+    }
+    try {
+      await setDistance(device.boardId, d);
+      successMsg = d > 0 ? `Distance set to ${d} m` : 'Distance taken away';
+      setTimeout(() => { successMsg = ''; }, 2000);
+    } catch (e) {
+      error = `Distance not set: ${e.message}`;
     }
   }
 
@@ -191,6 +218,15 @@
     </div>
   </div>
 
+  <div class="position-row">
+    <div class="form-group pos-input">
+      <label for="d-{device.boardId}">Distance (m)</label>
+      <input id="d-{device.boardId}" type="number" min="0" step="0.1" placeholder="none"
+             bind:value={distanceInput} on:keydown={(e) => e.key === 'Enter' && handleSetDistance()} />
+    </div>
+    <button class="btn btn-ghost btn-sm set-distance" on:click={handleSetDistance}>Set</button>
+  </div>
+
   {#if error}
     <div class="status-msg error">{error}</div>
   {/if}
@@ -273,6 +309,10 @@
 
   .pos-input input {
     width: 100%;
+  }
+
+  .set-distance {
+    align-self: flex-end;
   }
 
   .btn-danger {

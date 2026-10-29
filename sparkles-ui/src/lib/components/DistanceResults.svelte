@@ -53,6 +53,7 @@
 
   function issueOf(r) {
     if (!r) return 'no result';
+    if (r.manual) return '';   // typed in on the dashboard
     if (r.chirps === 0) return 'heard no chirp';
     if (r.kept < MIN_KEPT) return `only ${r.kept} of ${CHIRPS} chirps agreed`;
     return '';
@@ -64,7 +65,7 @@
     const r = results[id];
     const issue = issueOf(r);
     // one that heard nothing kept the distance it had
-    const heard = r && r.chirps > 0;
+    const heard = r && (r.chirps > 0 || r.manual);
     const distance = heard ? r.distance : $devices.get(id)?.distance;
     return { id, r, issue, accepted: !!r?.accepted, distance, old: !heard && distance > 0 };
   });
@@ -193,9 +194,11 @@
                          aria-label="Measure lamp {row.id} again" /></td>
               <td>#{row.id}</td>
               <td>{metres(row.distance)}{row.old ? ' (old)' : ''}</td>
-              <td>{row.r ? `${row.r.kept}/${row.r.chirps}` : '—'}</td>
+              <td>{row.r?.manual ? 'by hand' : row.r ? `${row.r.kept}/${row.r.chirps}` : '—'}</td>
               <td><button class="btn btn-ghost btn-sm" class:lit={blinking === row.id} on:click={() => blink(row.id)}>Blink</button></td>
-              {#if !row.issue}
+              {#if row.r?.manual}
+                <td class="muted">set by hand</td>
+              {:else if !row.issue}
                 <td class="ok">ok</td>
               {:else if row.accepted}
                 <td class="muted">

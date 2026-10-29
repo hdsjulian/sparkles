@@ -269,6 +269,13 @@ export const recalibrateDistances = (ids) =>
 export const acceptDistance = (boardId, accepted = true) =>
   fetch(`${BASE}/distanceAccept?boardId=${boardId}&accepted=${accepted}`).then(r => r.json());
 
+export const setDistance = (boardId, distance) =>
+  fetch(`${BASE}/setDistance?boardId=${boardId}&distance=${distance}`).then(async r => {
+    const body = await r.json();
+    if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Distance 0–500 m');
+    return body;
+  });
+
 export const distanceWave = (speed, duration) =>
   fetch(`${BASE}/commandDistanceWave?speed=${speed}&duration=${duration}`).then(async r => {
     const body = await r.json();

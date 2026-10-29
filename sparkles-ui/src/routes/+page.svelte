@@ -40,7 +40,8 @@
       const list = data.addresses ?? [];
       devices.update(map => {
         const next = new Map(map);
-        list.forEach(d => next.set(d.id, d));
+        // the cards go by boardId, which only the live updates set (sse.js)
+        list.forEach(d => next.set(d.id, { ...map.get(d.id), ...d, boardId: d.id }));
         return next;
       });
     } catch (e) {

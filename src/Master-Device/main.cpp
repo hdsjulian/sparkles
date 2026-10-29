@@ -479,6 +479,9 @@ static void handleSerialCommand(const char* line) {
     } else if (strcmp(cmd, "submit_positions") == 0) {
         msgHandler.setBoardPosition(doc["boardId"].as<int>(), doc["xpos"].as<float>(), doc["ypos"].as<float>());
 
+    } else if (strcmp(cmd, "set_distance") == 0) {
+        msgHandler.setBoardDistance(doc["boardId"] | -1, doc["distance"] | 0.0f);
+
     } else if (strcmp(cmd, "set_time") == 0) {
         struct tm t{};
         t.tm_year = doc["year"].as<int>() - 1900;
