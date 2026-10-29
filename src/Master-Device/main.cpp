@@ -58,7 +58,7 @@ unsigned long lastTick = 0;
 #define SLEEP_BROADCAST_DURATION_MS (5 * 60 * 1000)  // 5 minutes in ms
 #define MIDI_IDLE_ANIMATION_MS (5 * 60 * 1000)  // 5 minutes of no singing, MIDI or headband before the animation comes back
 
-// The command that started the last breath, hearth, bioluminescence or candle,
+// The command that started the last breath, hearth, bioluminescence, candle or darkroom,
 // started again by that idle timeout: singing, MIDI and the headband each take
 // the lamps over and leave them dark. Empty: the idle loop, or nothing at all.
 static char lastAmbientCmd[512] = "";
@@ -359,7 +359,7 @@ static void handleSerialCommand(const char* line) {
 
     // kept in prefs too, a reboot shouldn't bring back the idle loop instead
     if ((strcmp(cmd, "breath") == 0 || strcmp(cmd, "hearth") == 0 || strcmp(cmd, "bioluminescence") == 0 ||
-         strcmp(cmd, "candle_all") == 0) && (doc["boardId"] | -1) < 0) {
+         strcmp(cmd, "candle_all") == 0 || strcmp(cmd, "set_darkroom_params") == 0) && (doc["boardId"] | -1) < 0) {
         if (strcmp(lastAmbientCmd, line) != 0) {
             strlcpy(lastAmbientCmd, line, sizeof(lastAmbientCmd));
             prefs.putString("ambient", lastAmbientCmd);
@@ -691,6 +691,7 @@ static void handleSerialCommand(const char* line) {
         r["systemTime"]   = buf;
         r["epoch"]        = (long long)nowEpoch; // clock negotiation: pi adopts or donates
         r["macAddress"]   = macStr;
+        r["built"]        = __DATE__ " " __TIME__; // which firmware the master runs
         r["sleepSet"]     = msgHandler.isSleepSet();
         r["sleepIn"]      = (long)(msgHandler.getSleepTime() / 1000);
         r["sleepDuration"]= (long)(msgHandler.getSleepDuration() / 1000);
@@ -920,6 +921,7 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.backgroundShimmer.hue        = doc["hue"]        | 22;
         anim.animationParams.backgroundShimmer.saturation = doc["saturation"] | 255;
         anim.animationParams.backgroundShimmer.value      = doc["value"]      | 0;
+        msgHandler.musicTakeover();
         if (anim.animationParams.backgroundShimmer.value > 0) {
             msgHandler.sendReach(anim.animationParams.backgroundShimmer.value);
         }
@@ -934,6 +936,7 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.midi.instrument = 0; // mic
         anim.animationParams.midi.hue        = doc["hue"]        | 18;
         anim.animationParams.midi.saturation = doc["saturation"] | 102;
+        msgHandler.musicTakeover();
         msgHandler.sendAnimation(anim, -1);
         msgHandler.setLastMidiTime(millis());
 
@@ -945,6 +948,7 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.midi.instrument = 1; // keyboard
         anim.animationParams.midi.hue        = doc["hue"]        | 18;
         anim.animationParams.midi.saturation = doc["saturation"] | 102;
+        msgHandler.musicTakeover();
         msgHandler.sendAnimation(anim, -1);
         msgHandler.setLastMidiTime(millis());
 

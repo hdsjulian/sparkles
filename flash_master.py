@@ -170,6 +170,15 @@ def wait_for_master(ip):
         time.sleep(2)
     ok("the master is talking")
 
+    try:
+        built = json.load(web.open(f"http://{ip}/getSystemInfo", timeout=10)).get("built")
+        if built:
+            ok(f"the master's firmware was built {built}")
+        else:
+            note(f"{YELLOW}the master does not say when its firmware was built: still the old one?{RESET}")
+    except (OSError, ValueError) as e:
+        note(f"{YELLOW}no build date from the master: {e}{RESET}")
+
     step("Asking the master for its lamps")
     try:
         boards = json.load(web.open(f"http://{ip}/getAddressList", timeout=15)).get("addresses", [])

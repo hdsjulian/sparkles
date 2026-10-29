@@ -178,6 +178,10 @@ public:
     bool isAnimationLoopRunning() { return animationLoopHandle != nullptr; }
     animationEnum getLastAnimationType() { return lastAnimationType; }
     void startDarkroomTask();
+    void stopDarkroomTask();
+    bool musicActive();
+    void musicTakeover();
+    static constexpr unsigned long MUSIC_HOLD_MS = 2000;
     void handleSleepWakeup(message_data incomingData);
     void handleReceive();
     void handleSend();
@@ -334,6 +338,7 @@ private:
     volatile bool animationLoopStop = false; // cooperative stop for runAnimationLoop
     // deliberately not persisted: a reboot comes back with ambient off
     volatile bool animationLoopEnabled = false;
+    volatile bool darkroomStop = false; // cooperative stop for runDarkroomTask
     TaskHandle_t announceTaskHandle = nullptr, timerSyncHandle = nullptr, allTimerSyncHandle = nullptr, fastResyncHandle = nullptr, batterySyncHandle = nullptr, wifiToggleTask = nullptr, otaUpdateHandle = nullptr, clapTaskHandle = nullptr, calculatePositionsHandle = nullptr, clapSyncHandle = nullptr, handleSendHandle = nullptr, handleReceiveHandle = nullptr, animationLoopHandle = nullptr, darkroomHandle = nullptr, distCalHandle = nullptr, micTestTaskHandle = nullptr, resetClientsHandle = nullptr;
     esp_now_peer_info_t peerInfo;
     esp_now_peer_num_t peerNum;

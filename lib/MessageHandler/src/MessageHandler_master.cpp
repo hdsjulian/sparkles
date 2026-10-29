@@ -366,8 +366,8 @@ void MessageHandler::handleReceive() {
             else if (incomingData.messageType == MSG_ANIMATION &&
                      (incomingData.payload.animation.animationType == MIDI ||
                       incomingData.payload.animation.animationType == BACKGROUND_SHIMMER)) {
+                musicTakeover();
                 lastMidiTime = millis();
-                requestAnimationLoopStop(); // don't block the MIDI path waiting for it
             }
 
             // Doesn't need to be sent so nothing will happen right now
@@ -554,6 +554,12 @@ void MessageHandler::handleSend() {
     message_data messageData;
     while(true) {
         if (xQueueReceive(sendQueue, &messageData, portMAX_DELAY) == pdTRUE) {
+            // the music has the lamps: an animation queued before it started, or
+            // sent while it lasts, would take them back off the voice
+            if (messageData.messageType == MSG_ANIMATION && musicActive()) {
+                animationEnum t = messageData.payload.animation.animationType;
+                if (t != OFF && t != MIDI && t != BACKGROUND_SHIMMER) continue;
+            }
             if (memcmp(messageData.targetAddress, broadcastAddress, 6) != 0) {
                 addPeer(messageData.targetAddress);
             }
@@ -1506,6 +1512,7 @@ static void runWave(void* p) {
         else a.animationParams.blink.startTime = waveDue[k];
         handler->sendAnimation(a, waveIds[k]);
     }
+    waveStop = false;
     waveHandle = NULL;
     vTaskDelete(NULL);
 }
@@ -1584,6 +1591,38 @@ void MessageHandler::stopWave() {
     }
     waveStop = false;
 }
+
+// Singing, MIDI or the headband sent a frame in the last MUSIC_HOLD_MS. A held
+// note at one volume is still resent every 300 ms.
+bool MessageHandler::musicActive() {
+    unsigned long long last = getLastMidiTime();
+    return last > 0 && millis() - last < MUSIC_HOLD_MS;
+}
+
+// The first frame after a pause takes the lamps over: whatever played stops at
+// once, rather than when its own messages run out, and handleSend keeps anything
+// else off the air while the music lasts. Called before each frame goes out.
+// Asks, never waits: this is the music path.
+void MessageHandler::musicTakeover() {
+    const bool already = musicActive();
+    setLastMidiTime(millis());   // handleSend holds the rest back from here on
+    if (already) return;
+    requestAnimationLoopStop();
+    if (waveHandle != NULL) waveStop = true;
+    if (darkroomHandle != NULL) darkroomStop = true;
+    if (lastAnimationType == OFF || lastAnimationType == MIDI || lastAnimationType == BACKGROUND_SHIMMER) return;
+    // straight out, ahead of the frame: a lamp waiting on a queued OFF would
+    // play its animation a moment longer
+    message_animation off{};
+    off.animationType = OFF;
+    message_data m;
+    m.messageType = MSG_ANIMATION;
+    memcpy(&m.payload.animation, &off, sizeof(off));
+    memcpy(m.targetAddress, broadcastAddress, 6);
+    WiFi.macAddress(m.senderAddress);
+    esp_now_send(broadcastAddress, (uint8_t*)&m, ESPNOW_CLIENT_COMPAT_SIZE);
+    lastAnimationType = OFF;
+}
 void MessageHandler::commandCalibrate(int boardId) {
     message_data commandMessage = createCommandMessage(CMD_START_CALIBRATION, false);
     memcpy(commandMessage.targetAddress, addressList[boardId].address, sizeof(addressList[boardId].address));
@@ -1657,36 +1696,60 @@ void MessageHandler::stopAllAnimations() {
     // user-facing stops clear it, via setAnimationLoopEnabled(false).
     stopAnimationLoop();
     stopWave();
+    stopDarkroomTask();
     ESP_LOGI("MSG", "Stopping all animations");
     // zero-initialised: the params ride along to every client, and garbage in
     // startTime made clients schedule the OFF absurdly far out and never darken
     message_animation stopAnimation{};
     stopAnimation.animationType = OFF;
-    sendAnimation(stopAnimation, -1);
+    // a broadcast has no ack, and a lamp that missed the one OFF played on
+    for (int i = 0; i < 3; i++) {
+        if (i > 0) vTaskDelay(pdMS_TO_TICKS(100));
+        sendAnimation(stopAnimation, -1);
+    }
     ledInstance->setAnimation(stopAnimation);
 }
 
 void MessageHandler::startDarkroomTask() {
-    if (darkroomHandle != NULL) {
+    stopDarkroomTask();
+    darkroomStop = false;
+    xTaskCreatePinnedToCore(runDarkroomTaskWrapper, "runDarkroom", 10000, this, 2, &darkroomHandle, 0);
+}
+
+// It ran until the next save on the darkroom page: no stop, and the music only
+// interleaved with it. Asked to stop, it leaves at the next slice, never mid-send.
+void MessageHandler::stopDarkroomTask() {
+    if (darkroomHandle == NULL) return;
+    darkroomStop = true;
+    for (int i = 0; i < 100 && darkroomHandle != NULL; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (darkroomHandle != NULL) {   // wedged in a send
         vTaskDelete(darkroomHandle);
         darkroomHandle = NULL;
     }
-    xTaskCreatePinnedToCore(runDarkroomTaskWrapper, "runDarkroom", 10000, this, 2, &darkroomHandle, 0);
+    darkroomStop = false;
 }
 void MessageHandler::runDarkroomTaskWrapper(void *pvParameters) {
     MessageHandler *messageHandlerInstance = (MessageHandler *)pvParameters;
     messageHandlerInstance->runDarkroomTask();
 }
 void MessageHandler::runDarkroomTask() {
-    while (true) {
+    while (!darkroomStop) {
         message_animation darkroomStrobe = ledInstance->createFlash(esp_timer_get_time() + 100000, 150, 1, 255, 0, 255);
         sendAnimation(darkroomStrobe, -1);
         vTaskDelay(200 / portTICK_PERIOD_MS);
+        if (darkroomStop) break;
         int nextBlink = random(darkroomParams.strobeMin, darkroomParams.strobeMax);
         message_animation darkroomCandle = ledInstance->createCandle(esp_timer_get_time() + 100000 + 150, nextBlink * 1000, 255, 255, darkroomParams.redlightMax);
         sendAnimation(darkroomCandle, -1);
-        vTaskDelay(nextBlink * 1000 / portTICK_PERIOD_MS);
+        for (int waited = 0; waited < nextBlink * 1000 && !darkroomStop; waited += 50) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
     }
+    darkroomStop = false;
+    darkroomHandle = NULL;
+    vTaskDelete(NULL);
 }
 
 void MessageHandler::sendLogMessage(const char* text) {

@@ -20,12 +20,14 @@
   let error = '';
   let actionMsg = '';
   let masterMac = '—';
+  let masterBuilt = '';   // when the master's firmware was compiled, to tell a flash took
   let healthEs = null;
 
   onMount(async () => {
     try {
       const info = await getSystemInfo();
       masterMac = info.macAddress ?? '—';
+      masterBuilt = info.built ?? 'before Oct 29';
     } catch (_) {}
 
     try {
@@ -241,6 +243,9 @@
     <div class="card stat-card">
       <div class="card-title">Master MAC</div>
       <div class="reading" style="font-size:0.85rem; font-family: monospace;">{masterMac}</div>
+      {#if masterBuilt}
+        <div style="font-size:0.75rem; color: var(--color-text-muted); margin-top:0.25rem;">firmware {masterBuilt}</div>
+      {/if}
     </div>
   </div>
 
