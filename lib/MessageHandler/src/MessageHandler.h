@@ -190,6 +190,8 @@ public:
     void startChirpBurstTask(int commandType, int slot, float xPos, float yPos, bool isDistance, int testBoard = -1,
                              const int* boards = nullptr, int boardCount = 0);
     void recalibrateDistances(const int* boards, int count);
+    int sendDistanceWave(float speed, int duration, int brightness);
+    void stopDistanceWave();
     void startLatencyBurst(int boardId);
     int acquireTxSlot(const uint8_t *mac);
     void releaseTxSlot(int slot);

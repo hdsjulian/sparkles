@@ -269,6 +269,14 @@ export const recalibrateDistances = (ids) =>
 export const acceptDistance = (boardId, accepted = true) =>
   fetch(`${BASE}/distanceAccept?boardId=${boardId}&accepted=${accepted}`).then(r => r.json());
 
+export const distanceWave = (speed, duration) =>
+  fetch(`${BASE}/commandDistanceWave?speed=${speed}&duration=${duration}`).then(async r => {
+    const body = await r.json();
+    // a 422 carries a list: a value out of range
+    if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Speed 0.1–20 m/s, flash 20–2000 ms');
+    return body;
+  });
+
 export const commandTestCalibration = () =>
   fetch(`${BASE}/commandTestCalibration`).then(r => r.json());
 

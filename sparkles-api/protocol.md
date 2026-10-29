@@ -43,6 +43,7 @@ Every command frame has at minimum `{"cmd": "<name>", ...params}`.
 | `dist_cal_cancel` | — | cancel distance calibration |
 | `dist_cal_abort` | — | abort distance calibration |
 | `dist_cal_boards` | `ids: [int]` | measure only these boards again, the chirp device where it stood; every other board keeps its distance. Its `distance_status` events carry `subset: true` |
+| `distance_wave` | `speed: float, duration: int, brightness: int` | every board with a distance blinks once for `duration` ms, `distance / speed` s after a common start, to spot wrong distances by eye. Each board is sent its blink 2 s before it is due, as a client starts at once on anything over 5 s ahead. Stops what is playing first, and `animation_off` or a chirp burst stops it; answered with `distance_wave` |
 | `ota_update` | — | start OTA update. Send `set_ota_wifi` and `set_ota_url` first — they travel to the clients with the request |
 | `ota_board` | `boardId: int` | send just this board off to update, answered with `ota_sent`. The pi's rollout uses it to keep only a few boards away at once |
 | `set_ota_url` | `url: str` | where the firmware image lives, i.e. this pi |
@@ -71,6 +72,7 @@ Every event frame has `{"event": "<name>", ...data}`.
 | `distance_status` | `status, chirp, total, slot, boards, [batch, batches, registered, subset, reason]` | distance cal progress: `running` per batch and chirp, then `done` or `failed`; `subset` when only some boards are measured again |
 | `client_clap` | `clapId, boardId, clapDistance` | clap received from client |
 | `chirp_distance` | `boardId, slot, distance, kept, chirps` | one board's averaged distance to a chirp spot, sent as its batch finishes; a distance calibration sends the board's `update_board` right after it, so nothing is left for the end but the `done` |
+| `distance_wave` | `boards, seconds` | reply to `distance_wave`: how many boards were sent a blink and how long the wave takes; `boards` -1 when a chirp burst is running |
 | `num_devices` | `numDevices: int` | old firmware's 5 s count, now part of `status` |
 | `sync_status` | `status: str` | sync progress |
 | `midi_params` | `minVal, maxVal, ...` | MIDI params response |

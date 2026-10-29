@@ -717,6 +717,17 @@ static void handleSerialCommand(const char* line) {
         }
         msgHandler.recalibrateDistances(ids, n);
     }
+    else if (strcmp(cmd, "distance_wave") == 0) {
+        float speed = doc["speed"] | 1.0f;
+        if (speed < 0.05f) speed = 0.05f;
+        int duration = constrain(doc["duration"] | 200, 20, 2000);
+        int sent = msgHandler.sendDistanceWave(speed, duration, constrain(doc["brightness"] | 255, 1, 255));
+        JsonDocument r;
+        r["event"]   = "distance_wave";
+        r["boards"]  = sent;   // -1: refused, a chirp burst is running
+        r["seconds"] = sent > 0 ? msgHandler.getMaxDistanceFromCenter() / speed : 0;
+        serialSendDoc(r);
+    }
     else if (strcmp(cmd, "ota_update") == 0)             { msgHandler.startOTAUpdateTask(); }
     else if (strcmp(cmd, "ota_board") == 0) {
         // answered either way, so the pi can tell a board we have no address

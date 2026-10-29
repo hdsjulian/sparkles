@@ -3,6 +3,7 @@
   import { calibrationStatus, distanceStatus, positionStatus, clientClap } from '$lib/stores.js';
   import LatencyTest from '$lib/components/LatencyTest.svelte';
   import DistanceResults from '$lib/components/DistanceResults.svelte';
+  import DistanceWave from '$lib/components/DistanceWave.svelte';
   import {
     commandStartCalibration,
     commandCancelCalibration,
@@ -521,6 +522,7 @@
       </div>
     {/if}
 
+    <DistanceWave running={distState === 'running'} />
     <DistanceResults running={distState === 'running'} />
   </div>
 

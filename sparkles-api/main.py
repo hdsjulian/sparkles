@@ -1218,6 +1218,22 @@ async def distance_accept(boardId: int = Query(..., ge=0, lt=_MAX_BOARDS), accep
     return _ok()
 
 
+@app.get("/commandDistanceWave")
+async def command_distance_wave(
+    speed: float = Query(default=1.0, gt=0, le=20, description="m/s"),
+    duration: int = Query(default=200, ge=20, le=2000, description="ms each board stays lit"),
+    brightness: int = Query(default=255, ge=1, le=255),
+):
+    """Every board with a distance flashes once, when a ring moving out from the
+    chirp spot at this speed would pass it: one with a wrong distance flashes out
+    of turn. Stops whatever is playing first."""
+    r = await _request({"cmd": "distance_wave", "speed": speed, "duration": duration,
+                        "brightness": brightness}, "distance_wave", timeout=8.0)
+    if r.get("boards", 0) < 0:
+        raise HTTPException(409, detail="A distance calibration is running")
+    return r
+
+
 # ---------------------------------------------------------------------------
 # Admin / system
 # ---------------------------------------------------------------------------
