@@ -305,8 +305,9 @@ static void sleepBroadcastTask(void* pvParameters) {
 
 // ── Serial bridge ─────────────────────────────────────────────────────────────
 
-// fixed-size line buffer, no String churn on the hot path (same as Music-Device had)
-static char serialLineBuffer[256];
+// fixed-size line buffer, no String churn on the hot path (same as Music-Device had);
+// big enough for dist_cal_boards with every board in it
+static char serialLineBuffer[1024];
 static size_t serialLineLen = 0;
 
 static void serialSendDoc(JsonDocument& doc) {
@@ -708,6 +709,14 @@ static void handleSerialCommand(const char* line) {
     else if (strcmp(cmd, "dist_cal_end") == 0)           { msgHandler.endDistanceCalibration(); }
     else if (strcmp(cmd, "dist_cal_cancel") == 0)        { msgHandler.cancelCalibration(); }
     else if (strcmp(cmd, "dist_cal_abort") == 0)         { msgHandler.abortDistanceCalibration(); }
+    else if (strcmp(cmd, "dist_cal_boards") == 0) {
+        static int ids[NUM_DEVICES];
+        int n = 0;
+        for (JsonVariant v : doc["ids"].as<JsonArray>()) {
+            if (n < NUM_DEVICES) ids[n++] = v.as<int>();
+        }
+        msgHandler.recalibrateDistances(ids, n);
+    }
     else if (strcmp(cmd, "ota_update") == 0)             { msgHandler.startOTAUpdateTask(); }
     else if (strcmp(cmd, "ota_board") == 0) {
         // answered either way, so the pi can tell a board we have no address

@@ -187,7 +187,9 @@ public:
     void runFastResyncAll();
     bool runClapDeviceTimerSync();
     void servicePendingAnnounce();
-    void startChirpBurstTask(int commandType, int slot, float xPos, float yPos, bool isDistance, int testBoard = -1);
+    void startChirpBurstTask(int commandType, int slot, float xPos, float yPos, bool isDistance, int testBoard = -1,
+                             const int* boards = nullptr, int boardCount = 0);
+    void recalibrateDistances(const int* boards, int count);
     void startLatencyBurst(int boardId);
     int acquireTxSlot(const uint8_t *mac);
     void releaseTxSlot(int slot);
@@ -228,14 +230,15 @@ public:
     void chirpAtPosition(float xPos, float yPos);
     void beginBurst(int slot, float xPos, float yPos, bool isDistance);
     void runBurstBatches(int commandType);
-    bool runBurstBatch(int commandType, int first, int end);
+    bool runBurstBatch(int commandType, const int* ids, int boardCount);
     void finishBurst();
+    void sendDistances();
     void emitBurstStatus(const char* status, int chirpsHeard, int boardsMeasured = 0, const char* reason = nullptr);
     void recordChirpEmission(int chirpIndex, unsigned long long emissionTime);
     void clearClapMeasurements();
     void startDistanceCalibrationMaster();
     void startDistanceCalibrationClient();
-    void calculateDistances(bool reportBoards = true);
+    void calculateDistances();
     void cancelDistanceCalibration();
     void resetDistanceCalibration();
     void abortDistanceCalibration();
@@ -390,8 +393,15 @@ private:
     float burstX = 0.0f, burstY = 0.0f;
     bool burstIsDistance = true;
     // A spot is measured in batches, each synced right before its own burst.
-    // Every board hears every burst, only reports from [burstFirst, burstEnd) count.
-    volatile int burstFirst = 0, burstEnd = 0;
+    // Every board hears every burst, only reports from the batch's boards count.
+    // The boards a spot measures are every registered one, or only those asked
+    // for again (a subset), which leaves everyone else's distance alone.
+#if DEVICE_MODE == MASTER
+    volatile bool burstListening[NUM_DEVICES] = {};
+    int burstIds[NUM_DEVICES] = {};
+#endif
+    int burstIdCount = 0;
+    bool burstSubset = false;
     int burstBatch = 0, burstBatches = 0, burstBoards = 0;
     // >= 0: a latency test burst — only this board listens, nothing is recorded
     int burstTestBoard = -1;

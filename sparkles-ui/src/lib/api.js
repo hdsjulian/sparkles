@@ -254,6 +254,21 @@ export const commandContinueDistanceCalibration = () =>
 export const commandAbortDistanceCalibration = () =>
   fetch(`${BASE}/commandAbortDistanceCalibration`).then(r => r.json());
 
+// every board's result from the last distance calibration
+export const getDistanceResults = () =>
+  fetch(`${BASE}/distanceResults`).then(r => r.json());
+
+// only these boards, the chirp device where it stood; the rest keep theirs
+export const recalibrateDistances = (ids) =>
+  fetch(`${BASE}/commandRecalibrateDistances?ids=${ids.join(',')}`).then(async r => {
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.detail ?? 'Not started');
+    return body;
+  });
+
+export const acceptDistance = (boardId, accepted = true) =>
+  fetch(`${BASE}/distanceAccept?boardId=${boardId}&accepted=${accepted}`).then(r => r.json());
+
 export const commandTestCalibration = () =>
   fetch(`${BASE}/commandTestCalibration`).then(r => r.json());
 

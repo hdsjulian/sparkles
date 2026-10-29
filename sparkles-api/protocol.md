@@ -42,6 +42,7 @@ Every command frame has at minimum `{"cmd": "<name>", ...params}`.
 | `dist_cal_end` | — | end distance calibration |
 | `dist_cal_cancel` | — | cancel distance calibration |
 | `dist_cal_abort` | — | abort distance calibration |
+| `dist_cal_boards` | `ids: [int]` | measure only these boards again, the chirp device where it stood; every other board keeps its distance. Its `distance_status` events carry `subset: true` |
 | `ota_update` | — | start OTA update. Send `set_ota_wifi` and `set_ota_url` first — they travel to the clients with the request |
 | `ota_board` | `boardId: int` | send just this board off to update, answered with `ota_sent`. The pi's rollout uses it to keep only a few boards away at once |
 | `set_ota_url` | `url: str` | where the firmware image lives, i.e. this pi |
@@ -67,7 +68,7 @@ Every event frame has `{"event": "<name>", ...data}`.
 | `sound_speed` | `mps: float` | reply to `set_sound_speed` |
 | `animate_status` | `status: bool, animation` | reply to `get_animate_status` / `animate_toggle` |
 | `calibration_status` | `status: int, [clapId, clapTime]` | calibration progress |
-| `distance_status` | `status: int, [clapId, clapTime]` | distance cal progress |
+| `distance_status` | `status, chirp, total, slot, boards, [batch, batches, registered, subset, reason]` | distance cal progress: `running` per batch and chirp, then `done` or `failed`; `subset` when only some boards are measured again |
 | `client_clap` | `clapId, boardId, clapDistance` | clap received from client |
 | `chirp_distance` | `boardId, slot, distance, kept, chirps` | one board's averaged distance to a chirp spot, sent as its batch finishes; a distance calibration sends the board's `update_board` right after it, so nothing is left for the end but the `done` |
 | `num_devices` | `numDevices: int` | old firmware's 5 s count, now part of `status` |

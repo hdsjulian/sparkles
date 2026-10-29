@@ -29,11 +29,15 @@ from pydantic import BaseModel
 
 import auth
 import compile as fw_compile
+import distances
 import mapsolve
 from serial_bridge import bridge
 
 # chirp distances collected from the mesh, fed by _map_measurement_collector
 map_data = mapsolve.MapMeasurements()
+# the last distance calibration board by board, fed by _distance_results_collector
+distance_results = distances.DistanceResults(
+    os.environ.get("SPARKLES_DISTANCE_RESULTS", "/home/julian/sparkles/distance_results.json"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger("sparkles")
@@ -132,6 +136,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(_heap_low_watcher())
     asyncio.create_task(_mesh_event_watcher())
     asyncio.create_task(_map_measurement_collector())
+    asyncio.create_task(_distance_results_collector())
     if _brain_config["listening"]:
         _brain_listen()
     yield
@@ -478,9 +483,35 @@ async def _map_measurement_collector():
             if event == "chirp_distance":
                 map_data.record(frame.get("boardId"), frame.get("slot"), frame.get("distance"))
             elif event in ("position_status", "distance_status") and frame.get("status") == "running":
-                # start of a spot: not a per-chirp tick, and not a later batch of it
-                if frame.get("chirp") in (0, None) and frame.get("batch") in (1, None):
+                # start of a spot: not a per-chirp tick, not a later batch of it,
+                # and not a few boards measured again, which replace only theirs
+                if (frame.get("chirp") in (0, None) and frame.get("batch") in (1, None)
+                        and not frame.get("subset")):
                     map_data.clear_slot(frame.get("slot", 0))
+    finally:
+        bridge.unsubscribe(queue)
+
+
+async def _distance_results_collector():
+    """Every board's result from the last distance calibration. A position spot
+    sends chirp_distance lines too, so they count only inside a distance run."""
+    queue = bridge.subscribe()
+    kind = None   # the burst the chirp_distance lines that follow belong to
+    try:
+        while True:
+            frame = await queue.get()
+            event = frame.get("event")
+            if event in ("distance_status", "position_status", "latency_status"):
+                kind = event
+                if (event == "distance_status" and frame.get("status") == "running"
+                        and frame.get("chirp") in (0, None) and frame.get("batch") in (1, None)
+                        and not frame.get("subset")):
+                    distance_results.begin_full_run()
+            elif event == "chirp_distance" and kind == "distance_status":
+                distance_results.record(frame.get("boardId"), frame.get("distance"),
+                                        frame.get("kept"), frame.get("chirps"))
+            elif event in ("device_removed", "all_devices_removed"):
+                distance_results.clear()
     finally:
         bridge.unsubscribe(queue)
 
@@ -1153,6 +1184,37 @@ async def command_cancel_distance_calibration():
 @app.get("/commandAbortDistanceCalibration")
 async def command_abort_distance_calibration():
     _send({"cmd": "dist_cal_abort"})
+    return _ok()
+
+
+_MAX_BOARDS = 180   # the master's NUM_DEVICES
+
+
+@app.get("/distanceResults")
+async def get_distance_results():
+    """Every board's result from the last distance calibration: distance, chirps
+    heard and agreeing, and whether a doubtful one was let stand."""
+    return JSONResponse(distance_results.snapshot())
+
+
+@app.get("/commandRecalibrateDistances")
+async def command_recalibrate_distances(ids: str = Query(..., description="board ids, comma separated")):
+    """Measure only these boards again, the chirp device where it stood for the
+    distance calibration. Every other board keeps its distance."""
+    try:
+        board_ids = sorted({int(x) for x in ids.split(",") if x.strip()})
+    except ValueError:
+        raise HTTPException(400, detail="ids must be board numbers, comma separated")
+    if not board_ids or board_ids[0] < 0 or board_ids[-1] >= _MAX_BOARDS:
+        raise HTTPException(400, detail=f"board numbers 0-{_MAX_BOARDS - 1}, at least one")
+    _send({"cmd": "dist_cal_boards", "ids": board_ids})
+    return _ok(f"Measuring {len(board_ids)} board(s) again")
+
+
+@app.get("/distanceAccept")
+async def distance_accept(boardId: int = Query(..., ge=0, lt=_MAX_BOARDS), accepted: bool = Query(default=True)):
+    """The distance is fine even though the calibration had trouble with it."""
+    distance_results.accept(boardId, accepted)
     return _ok()
 
 

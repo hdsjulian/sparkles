@@ -428,7 +428,7 @@ void MessageHandler::handleReceive() {
                         if (memcmp(addressList[i].address, incomingData.senderAddress, 6) == 0) {
                             // every board hears every batch's burst, but only the
                             // batch just synced has a clock fresh enough to keep
-                            if (burst && (i < burstFirst || i >= burstEnd)) break;
+                            if (burst && !burstListening[i]) break;
                             // during a burst this is one of ten samples for the same spot,
                             // it only becomes a distance once the burst is averaged
                             float meters = convertMicrosToMeters((unsigned long long)flightTime);
@@ -970,6 +970,7 @@ void MessageHandler::abortDistanceCalibration() {
     burstActive = false;
     burstBatches = 0;
     burstTestBoard = -1;
+    burstSubset = false;
     // Abort left distCalHandle set, so a burst task that was killed or wedged
     // blocked every later burst for good — and the refusal was silent, so there
     // was no way to tell and no way back short of rebooting the master. Abort is
@@ -1010,6 +1011,7 @@ void MessageHandler::emitBurstStatus(const char* status, int chirpsHeard, int bo
         doc["batches"]    = burstBatches;
         doc["registered"] = burstBoards;
     }
+    if (burstSubset) doc["subset"] = true;   // the pi keeps everyone else's results
     if (reason != nullptr) doc["reason"] = reason;
     serialSend(doc);
 }
@@ -1027,10 +1029,11 @@ void MessageHandler::clearClapMeasurements() {
 
 // One spot, measured in batches: the slot is cleared once here, each batch fills
 // in its own boards, and finishBurst records the spot once they are all in.
-// Everything already recorded from other spots stays.
+// Everything already recorded from other spots stays, and a subset run writes
+// over its own boards only.
 void MessageHandler::beginBurst(int slot, float xPos, float yPos, bool isDistance) {
     if (xSemaphoreTake(configMutex, portMAX_DELAY) == pdTRUE) {
-        if (burstTestBoard < 0) {   // a latency test touches no recorded data
+        if (burstTestBoard < 0 && !burstSubset) {   // a latency test touches no recorded data
             memset(&clapTable[slot], 0, sizeof(clap_table));
             for (int i = 0; i < NUM_DEVICES; i++) {
                 addressList[i].distances[slot] = 0.0f;
@@ -1055,30 +1058,44 @@ void MessageHandler::runBurstBatches(int commandType) {
         emitBurstStatus("failed", 0, 0, "no boards registered");
         return;
     }
-    burstFirst = burstEnd = 0;
     if (burstTestBoard >= 0) {
         // a latency test syncs and hears one board only
         if (burstTestBoard >= total) {
             emitBurstStatus("failed", 0, 0, "no such board");
             return;
         }
-        burstBoards = 1;
-        burstBatches = 1;
-        burstBatch = 1;
-        if (runBurstBatch(commandType, burstTestBoard, burstTestBoard + 1)) finishBurst();
-        return;
+        burstIds[0] = burstTestBoard;
+        burstIdCount = 1;
+    } else if (burstSubset) {
+        // the boards asked for, each once, and only those that exist
+        bool seen[NUM_DEVICES] = {};
+        int count = 0;
+        for (int k = 0; k < burstIdCount; k++) {
+            int id = burstIds[k];
+            if (id < 0 || id >= total || seen[id]) continue;
+            seen[id] = true;
+            burstIds[count++] = id;
+        }
+        burstIdCount = count;
+        if (count == 0) {
+            emitBurstStatus("failed", 0, 0, "no such board");
+            return;
+        }
+    } else {
+        for (int i = 0; i < total; i++) burstIds[i] = i;
+        burstIdCount = total;
     }
-    burstBoards = total;
-    burstBatches = (total + CALIBRATION_BATCH_SIZE - 1) / CALIBRATION_BATCH_SIZE;
+    burstBoards = burstIdCount;
+    burstBatches = (burstIdCount + CALIBRATION_BATCH_SIZE - 1) / CALIBRATION_BATCH_SIZE;
     // even batches rather than 20s and a straggler, the largest one sets the drift
-    const int perBatch = (total + burstBatches - 1) / burstBatches;
-    LOG_I("MSG", "measuring %d board(s) in %d batch(es) of up to %d", total, burstBatches, perBatch);
+    const int perBatch = (burstIdCount + burstBatches - 1) / burstBatches;
+    LOG_I("MSG", "measuring %d board(s) in %d batch(es) of up to %d", burstIdCount, burstBatches, perBatch);
     for (int b = 0; b < burstBatches; b++) {
         const int first = b * perBatch;
-        const int end = (first + perBatch < total) ? first + perBatch : total;
+        const int end = (first + perBatch < burstIdCount) ? first + perBatch : burstIdCount;
         if (first >= end) break;
         burstBatch = b + 1;
-        if (!runBurstBatch(commandType, first, end)) return;
+        if (!runBurstBatch(commandType, burstIds + first, end - first)) return;
     }
     finishBurst();
 }
@@ -1086,10 +1103,10 @@ void MessageHandler::runBurstBatches(int commandType) {
 // The command stays a broadcast, so every board's windows line up with the
 // emitter's — unicasting it to the batch would stagger them by the send time.
 // So every board hears every batch's chirps, and only this batch's reports count.
-bool MessageHandler::runBurstBatch(int commandType, int first, int end) {
+bool MessageHandler::runBurstBatch(int commandType, const int* ids, int boardCount) {
     emitBurstStatus("running", 0, burstBoardsMeasured);   // syncing this batch
-    for (int i = first; i < end; i++) {
-        runTimerSyncAt(i);
+    for (int k = 0; k < boardCount; k++) {
+        runTimerSyncAt(ids[k]);
     }
     // Starting the chirps stops whatever every board is showing, so leave the
     // last board's green blink (1.5 s) time to finish — the emitter's sync below
@@ -1107,21 +1124,20 @@ bool MessageHandler::runBurstBatch(int commandType, int first, int end) {
     }
     memset(chirpEmissions, 0, sizeof(chirpEmissions));
     memset(burstSamples, 0, sizeof(burstSamples));
-    burstFirst = first;
-    burstEnd = end;
+    for (int k = 0; k < boardCount; k++) burstListening[ids[k]] = true;
     burstActive = true;
     message_data commandMessage = createCommandMessage(commandType, true);
     pushToSendQueue(commandMessage);
     // the burst runs unattended on the emitter and the clients, wait it out
     // plus a settle window for the last replies to land
     vTaskDelay(pdMS_TO_TICKS(CHIRP_BURST_COUNT * CHIRP_BURST_PERIOD_MS + DIST_CAL_SETTLE_MS));
+    for (int k = 0; k < boardCount; k++) burstListening[ids[k]] = false;   // a reply this late belongs to no batch
     if (!burstActive) {
         // aborted while the chirps were still running, nothing left to average
         ESP_LOGI("MSG", "Chirp burst was aborted, skipping the average");
         return false;
     }
     burstActive = false;
-    burstEnd = burstFirst;   // a reply this late belongs to no batch
 
     int heard = 0;
     for (int c = 0; c < CHIRP_BURST_COUNT; c++) {
@@ -1132,13 +1148,14 @@ bool MessageHandler::runBurstBatch(int commandType, int first, int end) {
     burstChirpsHeard += heard;
     if (heard == 0) {
         // no stamps to measure against: this batch misses the spot, the next may not
-        LOG_I("MSG", "batch %d: chirp device never reported, boards %d-%d miss this spot",
-              burstBatch, first, end - 1);
+        LOG_I("MSG", "batch %d: chirp device never reported, its %d boards miss this spot",
+              burstBatch, boardCount);
         return true;
     }
 
     // Ten chirps in, one distance per board out: outliers dropped, the rest averaged.
-    for (int i = first; i < end; i++) {
+    for (int k = 0; k < boardCount; k++) {
+        const int i = ids[k];
         float samples[CHIRP_BURST_COUNT];
         int count = 0;
         for (int c = 0; c < CHIRP_BURST_COUNT; c++) {
@@ -1211,7 +1228,7 @@ void MessageHandler::finishBurst() {
             if (!burstIsDistance && burstSlot == clapIndex && clapIndex < NUM_CLAPS) clapIndex++;
             xSemaphoreGive(configMutex);
         }
-        if (burstIsDistance) calculateDistances(false);   // each batch reported its own boards
+        if (burstIsDistance) sendDistances();
     }
     ESP_LOGI("MSG", "Burst at slot %d done, %d chirps, %d boards measured",
              burstSlot, burstChirpsHeard, burstBoardsMeasured);
@@ -1223,7 +1240,25 @@ void MessageHandler::recordChirpEmission(int chirpIndex, unsigned long long emis
     chirpEmissions[chirpIndex] = emissionTime;
 }
 
-void MessageHandler::calculateDistances(bool reportBoards) {
+// A distance run's boards already know their distance on the master and the pi,
+// each from its batch. Now the boards themselves: every one measured gets its
+// own, everyone the farthest, which scales their distance effects; then it is
+// kept over a reboot. One that heard nothing keeps what it had.
+void MessageHandler::sendDistances() {
+    for (int k = 0; k < burstIdCount; k++) {
+        const int i = burstIds[k];
+        if (addressList[i].distances[burstSlot] <= 0) continue;
+        message_data configMessage = createConfigMessage(i);
+        memcpy(configMessage.targetAddress, addressList[i].address, 6);
+        pushToSendQueue(configMessage);
+    }
+    message_data maxDistMsg = createCommandMessage(CMD_SET_MAX_DISTANCE, true);
+    maxDistMsg.payload.command.param = getMaxDistanceFromCenter();
+    pushToSendQueue(maxDistMsg);
+    writeStructsToFile(addressList, NUM_DEVICES, "/clientAddress");
+}
+
+void MessageHandler::calculateDistances() {
     for (int i = 0; i < NUM_DEVICES; i++) {
         if (memcmp(addressList[i].address, emptyAddress, 6) == 0) {
             continue;
@@ -1250,7 +1285,7 @@ void MessageHandler::calculateDistances(bool reportBoards) {
                      i, addressList[i].distanceFromCenter);
         }
         if (measured == 0) continue;
-        if (reportBoards) serialEmitBoard(i, addressList[i]);
+        serialEmitBoard(i, addressList[i]);
         message_data configMessage = createConfigMessage(i);
         memcpy(configMessage.targetAddress, addressList[i].address, 6);
         pushToSendQueue(configMessage);
@@ -1312,7 +1347,8 @@ struct ChirpBurstArgs { MessageHandler* self; int commandType; int slot; float x
 // One command runs the whole spot: for each batch of boards a resync, the
 // emitter's sync and one burst of CHIRP_BURST_COUNT chirps counted off by the
 // emitter and the clients themselves, then the averages.
-void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, float yPos, bool isDistance, int testBoard) {
+void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, float yPos, bool isDistance, int testBoard,
+                                         const int* boards, int boardCount) {
     // a refusal goes to whoever asked, without relabelling the spot that is
     // still running — a batched one runs long enough to be clicked over
     auto refuse = [&](const char* reason) {
@@ -1338,6 +1374,10 @@ void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, 
         refuse("a resync is still running — chirp again once it is done");
         return;
     }
+    // nothing is running to read these, so they are set here: no list is every board
+    burstSubset = boardCount > 0;
+    burstIdCount = 0;
+    for (int k = 0; k < boardCount && k < NUM_DEVICES; k++) burstIds[burstIdCount++] = boards[k];
     auto* args = new ChirpBurstArgs{this, commandType, slot, xPos, yPos, isDistance, testBoard};
     xTaskCreatePinnedToCore([](void* pv) {
         auto* a = (ChirpBurstArgs*)pv;
@@ -1355,6 +1395,7 @@ void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, 
         self->runBurstBatches(burst.commandType);
         self->burstBatches = 0;
         self->burstTestBoard = -1;
+        self->burstSubset = false;
         if (animationWasRunning) {
             self->resumeAnimationLoop();
         }
@@ -1386,6 +1427,14 @@ void MessageHandler::continueCalibration(float xPos, float yPos) {
 void MessageHandler::continueDistanceCalibration() {
     clearClapMeasurements();
     startChirpBurstTask(CMD_CONTINUE_DISTANCE_CALIBRATION, 0, 0.0f, 0.0f, true);
+}
+
+// The boards given, measured again from where the chirp device stood for the
+// distance calibration; every other board keeps its distance, so a few that
+// missed don't cost a whole run.
+void MessageHandler::recalibrateDistances(const int* boards, int count) {
+    if (count <= 0) return;   // no list would mean every board
+    startChirpBurstTask(CMD_CONTINUE_DISTANCE_CALIBRATION, 0, 0.0f, 0.0f, true, -1, boards, count);
 }
 void MessageHandler::commandCalibrate(int boardId) {
     message_data commandMessage = createCommandMessage(CMD_START_CALIBRATION, false);

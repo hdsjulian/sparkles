@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { calibrationStatus, distanceStatus, positionStatus, clientClap } from '$lib/stores.js';
   import LatencyTest from '$lib/components/LatencyTest.svelte';
+  import DistanceResults from '$lib/components/DistanceResults.svelte';
   import {
     commandStartCalibration,
     commandCancelCalibration,
@@ -121,12 +122,15 @@
       distState = 'running';
       // the master syncs and measures up to 20 boards per burst
       const step = ev.chirp ? `chirp ${ev.chirp} of ${ev.total}...` : 'syncing clocks...';
+      const what = ev.subset ? `Measuring ${ev.registered} lamp(s) again` : 'Distance calibration';
       distMsg = ev.batches > 1
-        ? `Batch ${ev.batch} of ${ev.batches}: ${step}`
-        : `Distance calibration: ${step}`;
+        ? `${what}, batch ${ev.batch} of ${ev.batches}: ${step}`
+        : `${what}: ${step}`;
     } else if (s === 'done' || s === 'complete') {
       distState = 'done';
-      distMsg = ev.registered
+      distMsg = ev.subset
+        ? `Measured ${ev.registered} lamp(s) again: ${ev.boards} heard the chirps.`
+        : ev.registered
         ? `Distance calibration complete: ${ev.boards} of ${ev.registered} boards measured, ${ev.chirp} of ${(ev.total ?? 10) * (ev.batches ?? 1)} chirps sent.`
         : `Distance calibration complete, averaged over ${ev.total ?? 10} chirps.`;
     } else if (s === 'failed') {
@@ -516,6 +520,8 @@
         <button class="btn btn-ghost" on:click={() => { distState = 'idle'; distMsg = ''; }}>Reset</button>
       </div>
     {/if}
+
+    <DistanceResults running={distState === 'running'} />
   </div>
 
   <!-- ======== Test chirp ======== -->
