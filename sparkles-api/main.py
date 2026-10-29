@@ -550,18 +550,37 @@ async def command_set_log_level(level: int = 0):
     _send({"cmd": "set_log_level", "level": level})
     return _ok()
 
+# Animate resyncs first and only then starts the loop, 5 s later or 25 on a slow
+# resync. A Stop in between reached the master first, and the loop started after
+# it, so Stop calls this off.
+_pending_animate: asyncio.Task | None = None
+
+
+async def _start_animate():
+    if _load_settings().get("resync_mode", "fast") != "off":
+        await _presync_then_send(None, delay_s=5)
+    # animate_toggle toggles, and a resync can bring a loop back by itself
+    try:
+        status = await _request({"cmd": "get_animate_status"}, "animate_status")
+    except HTTPException:
+        status = {}
+    if status.get("status") is not True:
+        _send({"cmd": "animate_toggle"})
+
+
 @app.get("/commandAnimate")
 async def command_animate():
-    settings = _load_settings()
-    if settings.get("resync_mode", "fast") != "off":
-        asyncio.create_task(_presync_then_send({"cmd": "animate_toggle"}, delay_s=5))
-    else:
-        _send({"cmd": "animate_toggle"})
+    global _pending_animate
+    if _pending_animate is not None and not _pending_animate.done():
+        return _ok("Already starting")   # a second click would have toggled it off again
+    _pending_animate = asyncio.create_task(_start_animate())
     return _ok()
 
 
 @app.get("/commandAnimationOff")
 async def command_animation_off():
+    if _pending_animate is not None and not _pending_animate.done():
+        _pending_animate.cancel()
     _send({"cmd": "animation_off"})
     return _ok()
 
@@ -577,8 +596,8 @@ async def command_blink(boardId: int = Query(...)):
     return _ok()
 
 
-async def _presync_then_send(payload: dict, delay_s: float):
-    """Send sync first, wait delay_s, then send the animation payload."""
+async def _presync_then_send(payload: dict | None, delay_s: float):
+    """Send sync first, wait delay_s, then send the animation payload, if any."""
     settings = _load_settings()
     mode = settings.get("resync_mode", "fast")
     if mode == "fast":
@@ -587,7 +606,8 @@ async def _presync_then_send(payload: dict, delay_s: float):
     elif mode == "slow":
         _send({"cmd": "sync_all"})
         await asyncio.sleep(delay_s * 5)
-    _send(payload)
+    if payload is not None:
+        _send(payload)
 
 
 @app.get("/commandBlinkAll")
