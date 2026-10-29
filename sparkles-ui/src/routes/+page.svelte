@@ -1,6 +1,6 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
-  import { devices, animating, numDevices, syncStatus, animateStatus, currentAnimationName, deviceListError, deviceHealth, healthCheck } from '$lib/stores.js';
+  import { devices, animating, numDevices, syncStatus, animateStatus, currentAnimationName, deviceListError, deviceHealth, healthCheck, isLasting } from '$lib/stores.js';
   import {
     getAddressList,
     getSystemInfo,
@@ -30,7 +30,9 @@
 
     try {
       const status = await getAnimateStatus();
-      animating.set(status.status === true || status.status === 'true');
+      const loop = status.status === true || status.status === 'true';
+      animateStatus.set(loop ? 'true' : 'false');
+      animating.set(loop || isLasting(status.animation));
     } catch (_) {}
 
     try {
@@ -180,6 +182,7 @@
     try {
       const result = await commandAnimate();
       animating.set(true);
+      animateStatus.set('true');
       actionMsg = `Animate: ${result.status ?? 'started'}`;
       setTimeout(() => { actionMsg = ''; }, 3000);
     } catch (e) {
@@ -192,6 +195,7 @@
     try {
       await commandAnimationOff();
       animating.set(false);
+      animateStatus.set('false');
       actionMsg = 'Animation stopped';
       setTimeout(() => { actionMsg = ''; }, 2000);
     } catch (e) {
@@ -252,8 +256,10 @@
       <button class="btn btn-primary" on:click={handleSyncFast}>⚡⟳ Sync Fast</button>
       <button class="btn btn-secondary" on:click={handleSyncAll}>⟳ Sync All (slow)</button>
       <button class="btn btn-ghost" on:click={handleBlinkAll}>⚡ Blink All</button>
-      <button class="btn btn-primary" on:click={handleAnimate} disabled={$animating}>▶ Animate</button>
-      <button class="btn btn-ghost" on:click={handleAnimationOff} disabled={!$animating}>■ Stop Animation</button>
+      <!-- Animate starts the idle loop; Stop also ends a breath, hearth or the like,
+           which the master doesn't count as animating, so it is never greyed out -->
+      <button class="btn btn-primary" on:click={handleAnimate} disabled={$animateStatus === 'true'}>▶ Animate</button>
+      <button class="btn btn-ghost" on:click={handleAnimationOff}>■ Stop Animation</button>
     </div>
     <div class="btn-row" style="margin-top:0.75rem;">
       <button class="btn btn-warning" on:click={handleSleepNow}>💤 Sleep Now</button>

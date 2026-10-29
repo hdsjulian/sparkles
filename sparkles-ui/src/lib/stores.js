@@ -5,6 +5,11 @@ export const devices = writable(new Map());
 
 // Whether animation is currently running
 export const animating = writable(false);
+// the master's `animating` is only its idle loop; these keep running on the lamps
+// without it, and the dashboard showed them as off with Stop greyed out. Not the
+// shimmer or midi: the master keeps naming them long after the singing stopped
+const LASTING = new Set(['breath', 'hearth', 'bioluminescence', 'candle']);
+export const isLasting = (animation) => LASTING.has(animation);
 
 // Number of active devices reported by SSE
 export const numDevices = writable(0);

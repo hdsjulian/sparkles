@@ -5,6 +5,7 @@ import {
   syncStatus,
   animateStatus,
   currentAnimationName,
+  isLasting,
   calibrationStatus,
   distanceStatus,
   positionStatus,
@@ -78,7 +79,7 @@ export function setupSSE() {
       const data = JSON.parse(e.data);
       const running = data.status === true || data.status === 'true';
       animateStatus.set(running ? 'true' : 'false');
-      animating.set(running);
+      animating.set(running || isLasting(data.animation));
       if (data.animation) currentAnimationName.set(data.animation);
     } catch {
       animateStatus.set(e.data);
@@ -107,7 +108,7 @@ export function setupSSE() {
     try {
       const s = JSON.parse(e.data);
       animateStatus.set(s.animating ? 'true' : 'false');
-      animating.set(!!s.animating);
+      animating.set(!!s.animating || isLasting(s.animation));
       if (s.animation) currentAnimationName.set(s.animation);
       if (typeof s.boards === 'number') numDevices.set(s.boards);
     } catch (err) { console.warn('SSE status parse error:', err); }
