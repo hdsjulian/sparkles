@@ -904,7 +904,7 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.breath.hue           = doc["hue"]           | 96;
         anim.animationParams.breath.saturation    = doc["saturation"]    | 180;
         anim.animationParams.breath.brightness    = doc["brightness"]    | 200;
-        msgHandler.sendBreath(anim);
+        msgHandler.sendBreath(anim, doc["waveEvery"] | 0);
     } else if (strcmp(cmd, "candle_all") == 0) {
         message_animation anim;
         anim.animationType = CANDLE;

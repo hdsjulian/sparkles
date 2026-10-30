@@ -575,7 +575,9 @@ void MessageHandler::handleSend() {
             // sent while it lasts, would take them back off the voice
             if (messageData.messageType == MSG_ANIMATION && musicActive()) {
                 animationEnum t = messageData.payload.animation.animationType;
-                if (t != OFF && t != MIDI && t != BACKGROUND_SHIMMER) continue;
+                const bool toAll = memcmp(messageData.targetAddress, broadcastAddress, 6) == 0;
+                // an OFF to one board is a wave ending its breath, not a Stop
+                if (!(t == OFF && toAll) && t != MIDI && t != BACKGROUND_SHIMMER) continue;
             }
             const bool unicast = memcmp(messageData.targetAddress, broadcastAddress, 6) != 0;
             if (unicast) {
@@ -606,7 +608,12 @@ void MessageHandler::handleSend() {
                     for (int i = 0; i < NUM_DEVICES; i++) {
                         if (memcmp(addressList[i].address, messageData.targetAddress, 6) == 0) { boardId = i; break; }
                     }
-                    emitUnacked(messageData.targetAddress, messageData.messageType, boardId);
+                    // once a minute a board: a breath in waves asks a sleeping one every few seconds
+                    static unsigned long lastUnacked[NUM_DEVICES] = {};
+                    if (boardId < 0 || lastUnacked[boardId] == 0 || millis() - lastUnacked[boardId] > 60000) {
+                        if (boardId >= 0) lastUnacked[boardId] = millis() | 1;
+                        emitUnacked(messageData.targetAddress, messageData.messageType, boardId);
+                    }
                 }
                 removePeer(messageData.targetAddress);
             }
@@ -1532,23 +1539,78 @@ static message_animation waveAnim;
 static int waveIds[NUM_DEVICES];
 static unsigned long long waveDue[NUM_DEVICES];
 static int waveCount = 0;
+// 0: one pass. Otherwise a new wave every wavePeriodUs, each board switched off
+// waveOffAfterUs after its start: the clients' breath only ever repeats itself,
+// with no dark between one breath and the next
+static unsigned long long wavePeriodUs = 0;
+static unsigned long long waveOffAfterUs = 0;
+static int waveRound[NUM_DEVICES];      // the wave each board is in
+static bool waveLit[NUM_DEVICES];       // started in it, the OFF still to come
 static TaskHandle_t waveHandle = NULL;
 static volatile bool waveStop = false;
 // a client takes a start more than 5 s ahead for a stale clock and starts at
 // once, so each board hears of its start only this long before
 static constexpr unsigned long long WAVE_SEND_AHEAD_US = 2000000ULL;
 
+// Straight into the send queue: sendAnimation would also make each one the
+// master's last animation, and the dashboard would read OFF between waves
+static void sendToBoard(MessageHandler* handler, const message_animation& a, int boardId) {
+    message_data m;
+    m.messageType = MSG_ANIMATION;
+    memcpy(&m.payload.animation, &a, sizeof(a));
+    memcpy(m.targetAddress, handler->getItemFromAddressList(boardId).address, 6);
+    handler->pushToSendQueue(m, pdMS_TO_TICKS(3000));   // a full queue mustn't drop a board
+}
+
+static void sendWaveStart(MessageHandler* handler, int k, unsigned long long due) {
+    message_animation a = waveAnim;
+    if (a.animationType == BREATH) a.animationParams.breath.startTime = due;
+    else a.animationParams.blink.startTime = due;
+    sendToBoard(handler, a, waveIds[k]);
+}
+
+static void waitUntil(unsigned long long at) {
+    while (!waveStop && esp_timer_get_time() < at) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
 static void runWave(void* p) {
     MessageHandler* handler = (MessageHandler*)p;
-    for (int k = 0; k < waveCount && !waveStop; k++) {
-        while (!waveStop && esp_timer_get_time() + WAVE_SEND_AHEAD_US < waveDue[k]) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+    if (wavePeriodUs == 0) {
+        for (int k = 0; k < waveCount && !waveStop; k++) {
+            waitUntil(waveDue[k] - WAVE_SEND_AHEAD_US);
+            if (!waveStop) sendWaveStart(handler, k, waveDue[k]);
         }
-        if (waveStop) break;
-        message_animation a = waveAnim;
-        if (a.animationType == BREATH) a.animationParams.breath.startTime = waveDue[k];
-        else a.animationParams.blink.startTime = waveDue[k];
-        handler->sendAnimation(a, waveIds[k], pdMS_TO_TICKS(3000));   // a full queue mustn't drop a board
+    } else {
+        for (int k = 0; k < waveCount; k++) {
+            waveRound[k] = 0;
+            waveLit[k] = false;
+        }
+        // whichever board's next message is due soonest: its start, or the OFF
+        // that ends its breath. A board's next start only goes after its OFF.
+        while (!waveStop) {
+            int next = 0;
+            unsigned long long nextAt = ~0ULL;
+            for (int k = 0; k < waveCount; k++) {
+                const unsigned long long due = waveDue[k] + waveRound[k] * wavePeriodUs;
+                const unsigned long long at = waveLit[k] ? due + waveOffAfterUs : due - WAVE_SEND_AHEAD_US;
+                if (at < nextAt) { nextAt = at; next = k; }
+            }
+            waitUntil(nextAt);
+            if (waveStop) break;
+            const unsigned long long due = waveDue[next] + waveRound[next] * wavePeriodUs;
+            if (!waveLit[next]) {
+                sendWaveStart(handler, next, due);
+                waveLit[next] = true;
+            } else {
+                message_animation off{};
+                off.animationType = OFF;
+                sendToBoard(handler, off, waveIds[next]);
+                waveLit[next] = false;
+                waveRound[next]++;
+            }
+        }
     }
     waveStop = false;
     waveHandle = NULL;
@@ -1557,12 +1619,18 @@ static void runWave(void* p) {
 
 // Sends `anim` board by board, each starting `usPerMetre` later for every metre
 // it stands from the chirp spot. Boards without a distance start first when
-// `unmeasuredToo`, otherwise they are left out. Gives how many boards it sends to.
-int MessageHandler::startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo) {
+// `unmeasuredToo`, otherwise they are left out. With a `periodUs`, again and
+// again, each board switched off `offAfterUs` after every start. Gives how many
+// boards it sends to.
+int MessageHandler::startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo,
+                              unsigned long long periodUs, unsigned long long offAfterUs) {
     stopWave();
     // every board acked one after the other takes a moment, the nearest have to make it
     const unsigned long long start = esp_timer_get_time() + 2000000ULL;
     waveAnim = anim;
+    wavePeriodUs = periodUs;
+    waveOffAfterUs = offAfterUs;
+    lastAnimationType = anim.animationType;
     waveCount = 0;
     for (int i = 0; i < NUM_DEVICES; i++) {
         if (memcmp(addressList[i].address, emptyAddress, 6) == 0) continue;
@@ -1605,14 +1673,28 @@ int MessageHandler::sendDistanceWave(float speed, int duration, int brightness) 
 
 // The clients' own ripple runs inward: each adds its share of the spread to its
 // phase, which puts the farthest ahead. Started board by board instead, the
-// farthest last, it runs outward, the way the breath was meant to.
-void MessageHandler::sendBreath(message_animation anim) {
+// farthest last, it runs outward, the way the breath was meant to. With
+// `waveEveryMs` each board breathes once per wave and stays dark until the next
+// one leaves the middle, so separate rings run through the forest.
+void MessageHandler::sendBreath(message_animation anim, int waveEveryMs) {
+    // the idle loop's blinks broke into the ripple
+    setAnimationLoopEnabled(false);
+    stopAllAnimations();
     const float maxDist = getMaxDistanceFromCenter();
     const float usPerMetre = maxDist > 0.0f ? anim.animationParams.breath.spreadDelay * 1000.0f / maxDist : 0.0f;
     anim.animationParams.breath.spreadDelay = 0;
     // a breath that ends returns from its task, and that reboots the client
     anim.animationParams.breath.repetitions = 0;
-    if (startWave(anim, usPerMetre, true) == 0) {
+    if (anim.animationParams.breath.cycleDuration == 0) anim.animationParams.breath.cycleDuration = 4000;
+    unsigned long long periodUs = 0, offAfterUs = 0;
+    if (waveEveryMs > 0) {
+        // a hair past one breath: a cycle runs a little long, and cut a moment
+        // early or late its tail or the next one's start is all but dark anyway
+        offAfterUs = anim.animationParams.breath.cycleDuration * 1020ULL;
+        // the next start has to reach the board after its OFF
+        periodUs = max((unsigned long long)waveEveryMs * 1000ULL, offAfterUs + 600000ULL);
+    }
+    if (startWave(anim, usPerMetre, true, periodUs, offAfterUs) == 0) {
         anim.animationParams.breath.startTime = esp_timer_get_time() + 1000000ULL;
         sendAnimation(anim, -1);   // no list to go by: all in step
     }

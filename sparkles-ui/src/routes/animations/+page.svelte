@@ -232,7 +232,7 @@
   }
 
   // ----- Breath -----
-  let breath = { cycleDuration: 4000, spreadDelay: 2000, hue: 96, saturation: 180, brightness: 200, repetitions: 0 };
+  let breath = { cycleDuration: 4000, spreadDelay: 2000, hue: 96, saturation: 180, brightness: 200, repetitions: 0, waveEvery: 0 };
   let breathActive = false;
 
   async function toggleBreath() {
@@ -469,12 +469,14 @@
     <div class="card-title">Breath</div>
     <p style="font-size:0.85rem;color:var(--color-text-muted);margin-bottom:0.75rem;">
       All lamps fade in and out like breathing. Lamps farther from the chirp spot start later, by up to the spread, so the ripple runs outward from it.
+      With Wave every, each lamp breathes once per wave and stays dark until the next wave leaves the middle; 0 breathes without a break.
     </p>
     <HueSatPicker bind:hue={breath.hue} bind:saturation={breath.saturation} brightness={breath.brightness} />
     <div class="form-row">
       <div class="form-group"><label>Cycle (ms)</label><input type="number" min="500" max="30000" step="500" bind:value={breath.cycleDuration} /></div>
       <div class="form-group"><label>Spread (ms)</label><input type="number" min="0" max="10000" step="250" bind:value={breath.spreadDelay} /></div>
       <div class="form-group"><label>Brightness</label><input type="number" min="0" max="255" bind:value={breath.brightness} /></div>
+      <div class="form-group"><label>Wave every (ms)</label><input type="number" min="0" max="120000" step="500" bind:value={breath.waveEvery} /></div>
     </div>
     <button class="btn {breathActive ? 'btn-warning' : 'btn-primary'}" on:click={toggleBreath}>
       {breathActive ? 'Stop Breath' : 'Start Breath'}

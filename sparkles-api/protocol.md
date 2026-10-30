@@ -45,6 +45,7 @@ Every command frame has at minimum `{"cmd": "<name>", ...params}`.
 | `dist_cal_abort` | — | abort distance calibration |
 | `dist_cal_boards` | `ids: [int]` | measure only these boards again, the chirp device where it stood; every other board keeps its distance. Its `distance_status` events carry `subset: true` |
 | `distance_wave` | `speed: float, duration: int, brightness: int` | every board with a distance blinks once for `duration` ms, `distance / speed` s after a common start, to spot wrong distances by eye. Each board is sent its blink 2 s before it is due, as a client starts at once on anything over 5 s ahead. Stops what is playing first, and `animation_off` or a chirp burst stops it; answered with `distance_wave` |
+| `breath` | `cycleDuration, spreadDelay, hue, saturation, brightness, [waveEvery]` | each board breathes, started board by board so the ripple runs outward, the farthest `spreadDelay` ms after the nearest. `waveEvery` (ms, 0 = none): each board breathes once per wave and is sent an OFF after it, a new wave every so often, at least a breath and 0.6 s apart. Stops the idle loop |
 | `ota_update` | — | start OTA update. Send `set_ota_wifi` and `set_ota_url` first — they travel to the clients with the request |
 | `ota_board` | `boardId: int` | send just this board off to update, answered with `ota_sent`. The pi's rollout uses it to keep only a few boards away at once |
 | `set_ota_url` | `url: str` | where the firmware image lives, i.e. this pi |

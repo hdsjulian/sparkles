@@ -195,9 +195,10 @@ public:
                              const int* boards = nullptr, int boardCount = 0);
     void recalibrateDistances(const int* boards, int count);
     void setBoardDistance(int boardId, float distance);
-    int startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo);
+    int startWave(const message_animation& anim, float usPerMetre, bool unmeasuredToo,
+                  unsigned long long periodUs = 0, unsigned long long offAfterUs = 0);
     int sendDistanceWave(float speed, int duration, int brightness);
-    void sendBreath(message_animation anim);
+    void sendBreath(message_animation anim, int waveEveryMs = 0);
     void sendReach(int value);
     void stopWave();
     void startLatencyBurst(int boardId);

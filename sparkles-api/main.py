@@ -2068,9 +2068,11 @@ async def command_breath(
     hue: int = Query(default=96),
     saturation: int = Query(default=180),
     brightness: int = Query(default=200),
+    waveEvery: int = Query(default=0, ge=0, le=120000, description="ms between waves, 0 breathes without a break"),
 ):
     _send({"cmd": "breath", "cycleDuration": cycleDuration, "spreadDelay": spreadDelay,
-           "repetitions": repetitions, "hue": hue, "saturation": saturation, "brightness": brightness})
+           "repetitions": repetitions, "hue": hue, "saturation": saturation, "brightness": brightness,
+           "waveEvery": waveEvery})
     return _ok()
 
 
