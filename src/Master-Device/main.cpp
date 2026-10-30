@@ -1186,6 +1186,26 @@ static void handleSerialCommand(const char* line) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+#ifdef EMERGENCY_BREATH
+// Its first 10 s only switch the lamps off, once a second: powered for a few
+// seconds and unplugged again, the master leaves them dark. Then the fleet is
+// woken, unless the schedule says night, which reannounces it, so every board is
+// synced to this boot's clock and handed its distance again; then the breath.
+static volatile bool emergencyOffDone = false;
+
+static void emergencyOffTask(void*) {
+    message_animation off{};
+    off.animationType = OFF;
+    for (int i = 0; i < 10; i++) {
+        msgHandler.sendAnimation(off, -1);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    if (!(msgHandler.isInSleepPhase() && !manualMode)) triggerWakeAll();
+    emergencyOffDone = true;
+    vTaskDelete(NULL);
+}
+#endif
+
 void setup()
 {
     Serial.setRxBufferSize(2048); // default 256 holds ~5 music messages — a burst during a loop stall would overflow
@@ -1200,10 +1220,14 @@ void setup()
     serialStart();
     delay(500);
 
+#ifndef EMERGENCY_BREATH
+    // on a charger there is no pi to wait for, and the emergency-master's first
+    // OFF should be out within the few seconds someone powers it to switch off
     unsigned long long startTime = millis();
     while (!Serial) {
         if (millis() - startTime > 3000) break;
     }
+#endif
 
     // format on fail, as the client already does — the crash-reboots corrupted at
     // least one board's filesystem, and limping on with lfs_started = false means
@@ -1247,6 +1271,9 @@ void setup()
     delay(1000);
     ledInstance.setup();
     msgHandler.setup(ledInstance);
+#ifdef EMERGENCY_BREATH
+    xTaskCreatePinnedToCore(emergencyOffTask, "emergencyOff", 4096, NULL, 1, NULL, 1);
+#endif
 
     // Restore clock + sleep schedule from NVS — the pi may be offline for hours.
     // The clock checkpoint is at most ~5 min stale after a crash, but off by the
@@ -1337,12 +1364,6 @@ void setup()
         ESP_LOGW("BOOT", "Reset reason: %s", why);
     }
 
-#ifdef EMERGENCY_BREATH
-    // wake the fleet unless the schedule says night: it reannounces, and every
-    // board is synced to this boot's clock and handed its distance again
-    if (!(msgHandler.isInSleepPhase() && !manualMode)) triggerWakeAll();
-#endif
-
     // no webserver, the serial bridge handles all communication
     enableLoopWDT(); // if loop() stalls past the watchdog timeout, panic with a backtrace
 }
@@ -1377,7 +1398,7 @@ void loop()
         const bool waking = wakeNowTaskHandle != NULL && millis() < EMERGENCY_FIRST_START_MS;
         // with no list it would fall back to one broadcast that never counts as running
         const bool lamps = memcmp(msgHandler.getItemFromAddressList(0).address, MessageHandler::emptyAddress, 6) != 0;
-        if (lamps && !msgHandler.isWaveRunning() && !asleep && !waking && !msgHandler.musicActive()) {
+        if (emergencyOffDone && lamps && !msgHandler.isWaveRunning() && !asleep && !waking && !msgHandler.musicActive()) {
             startEmergencyBreath();
         }
 #endif

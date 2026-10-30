@@ -156,8 +156,10 @@ def main():
     if status:
         ok(f"{status.get('boards', '?')} lamps in its list, {status.get('active', '?')} awake so far")
 
-    print(f"\n{GREEN}{BOLD}Done.{RESET} Power it from any USB charger. It wakes the lamps now (they "
-          "turn up within about 5 min) and starts the breath after 3 min at the latest.", flush=True)
+    print(f"\n{GREEN}{BOLD}Done.{RESET} Power it from any USB charger. For its first 10 s it switches every "
+          "lamp off; then it wakes them (they turn up within about 5 min) and starts the breath "
+          "after 3 min at the latest.", flush=True)
+    print("   To switch all lamps off: power it for 5-10 s and unplug it again.", flush=True)
     print("   Its clock keeps going while it has power; unplugged, it falls behind by however long "
           "it was off, and the sleep schedule with it.", flush=True)
 
