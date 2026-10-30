@@ -72,7 +72,8 @@ fi
 
 echo "=== Restarting services ==="
 # hardcoded on purpose: local installation, update must run unattended
-echo raspi | sudo -S systemctl restart sparkles aubio keyboard_midi
+# -p '': sudo -S still printed its prompt, which then looked like it was waiting
+echo raspi | sudo -S -p '' systemctl restart sparkles aubio keyboard_midi
 
 echo "=== Restarting kiosk browser ==="
 # the autostart loop relaunches chromium with the fresh build

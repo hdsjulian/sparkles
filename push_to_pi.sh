@@ -87,6 +87,18 @@ if [ "$FIRMWARE" = "1" ]; then
     "${SCP[@]}" -r "$FW" "$PI:/tmp/" || explain $?
 fi
 
+# setup/04_services.sh gives julian sudo without a password, but a Pi set up
+# before it never had it: every deploy stopped at the restart to ask, and the API
+# couldn't set the clock. The same file, once, checked by visudo before it is in.
+# Should the password above not do for sudo, it asks this one time.
+echo "=== Checking passwordless sudo on $PI ==="
+"${SSH[@]}" -t "$PI" "sudo -n true 2>/dev/null && echo 'already set up' && exit 0; \
+  echo 'julian ALL=(ALL) NOPASSWD: ALL' > /tmp/sparkles-sudoers && \
+  { echo '$PI_PASS' | sudo -S -p '' true 2>/dev/null || sudo true; } && \
+  sudo visudo -cf /tmp/sparkles-sudoers && \
+  sudo install -m 440 -o root -g root /tmp/sparkles-sudoers /etc/sudoers.d/sparkles-flash && \
+  rm -f /tmp/sparkles-sudoers && echo 'set up, sudo will not ask again'" || explain $?
+
 FLASH=""
 FLASHED=""
 if [ "$FIRMWARE" = "1" ]; then
@@ -97,7 +109,7 @@ if [ "$FIRMWARE" = "1" ]; then
     # `pio run -v -e Master_Pi -t upload` uses: pio can't flash a binary it did
     # not build, with -t nobuild this platform leaves the offsets out.
     FLASH="cp $FW/client.bin sparkles-api/firmware.bin && \
-      echo '$PI_PASS' | sudo -S systemctl stop sparkles && \
+      echo '$PI_PASS' | sudo -S -p '' systemctl stop sparkles && \
       flashed=0 && \
       if (cd $FW/master && /home/julian/myenv/bin/python3 ~/.platformio/packages/tool-esptoolpy/esptool.py \
             --chip esp32s3 --port /dev/sparkles --baud 921600 --before default_reset --after hard_reset \
