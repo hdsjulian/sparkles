@@ -147,14 +147,16 @@ def main():
     link.close()
     if info:
         ok(f"firmware built {info.get('built', '?')}, its clock says {info.get('systemTime', '?')}")
-        if info.get("sleepSet"):
+        if info.get("manualMode"):
+            note(f"{YELLOW}manual sleep mode is on: the lamps don't sleep at night by themselves{RESET}")
+        elif info.get("sleepSet"):
             note(f"the sleep schedule is set: the lamps sleep at night and wake by themselves")
         else:
             note(f"{YELLOW}no sleep schedule: the lamps stay on until their batteries run down{RESET}")
     else:
         note(f"{YELLOW}no system_info from it: if the lamps don't start, unplug it and plug it in again{RESET}")
     if status:
-        ok(f"{status.get('boards', '?')} lamps in its list, {status.get('active', '?')} awake so far")
+        ok(f"{status.get('active', '?')} lamps awake so far, the rest turn up as it wakes them")
 
     print(f"\n{GREEN}{BOLD}Done.{RESET} Power it from any USB charger. For its first 10 s it switches every "
           "lamp off; then it wakes them (they turn up within about 5 min) and starts the breath "
