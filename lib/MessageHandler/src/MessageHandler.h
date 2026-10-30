@@ -201,6 +201,7 @@ public:
     void sendBreath(message_animation anim, int waveEveryMs = 0);
     void sendReach(int value);
     void stopWave();
+    bool isWaveRunning();
     void startLatencyBurst(int boardId);
     int acquireTxSlot(const uint8_t *mac);
     void releaseTxSlot(int slot);

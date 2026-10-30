@@ -58,6 +58,41 @@ unsigned long lastTick = 0;
 #define SLEEP_BROADCAST_DURATION_MS (5 * 60 * 1000)  // 5 minutes in ms
 #define MIDI_IDLE_ANIMATION_MS (5 * 60 * 1000)  // 5 minutes of no singing, MIDI or headband before the animation comes back
 
+#ifdef EMERGENCY_BREATH
+// emergency-master: no pi. The breath runs in waves on its own, in the candle's
+// colour, from the address list the master keeps, and comes back by itself after
+// every night's sleep. The values are build flags of the emergency-master env.
+#ifndef EMERGENCY_CYCLE_MS
+#define EMERGENCY_CYCLE_MS 1500
+#endif
+#ifndef EMERGENCY_SPREAD_MS
+#define EMERGENCY_SPREAD_MS 4000
+#endif
+#ifndef EMERGENCY_WAVE_EVERY_MS
+#define EMERGENCY_WAVE_EVERY_MS 6000
+#endif
+#ifndef EMERGENCY_BRIGHTNESS
+#define EMERGENCY_BRIGHTNESS 120
+#endif
+#define EMERGENCY_HUE 20          // the candle's
+#define EMERGENCY_SATURATION 210
+// the boot's wake runs at least 11 min, two of the lamps' naps; the breath
+// doesn't wait that out, a lamp that turns up later falls into step once synced
+#define EMERGENCY_FIRST_START_MS (3UL * 60UL * 1000UL)
+
+static void startEmergencyBreath() {
+    message_animation anim;
+    anim.animationType = BREATH;
+    anim.animationParams.breath.cycleDuration = EMERGENCY_CYCLE_MS;
+    anim.animationParams.breath.spreadDelay   = EMERGENCY_SPREAD_MS;
+    anim.animationParams.breath.repetitions   = 0;
+    anim.animationParams.breath.hue           = EMERGENCY_HUE;
+    anim.animationParams.breath.saturation    = EMERGENCY_SATURATION;
+    anim.animationParams.breath.brightness    = EMERGENCY_BRIGHTNESS;
+    msgHandler.sendBreath(anim, EMERGENCY_WAVE_EVERY_MS);
+}
+#endif
+
 // The command that started the last breath, hearth, bioluminescence, candle or darkroom,
 // started again by that idle timeout: singing, MIDI and the headband each take
 // the lamps over and leave them dark. Empty: the idle loop, or nothing at all.
@@ -1245,6 +1280,11 @@ void setup()
     // instead — normal boot resumes, the idle animation loop starts, and any
     // client still asleep from before wakes on its own next listen window via
     // the "master's alive but not saying sleep" fallback.
+#ifdef EMERGENCY_BREATH
+    // a sleep_now or sleep_until held from before would keep the fleet dark, and
+    // only the pi's Wake Up Now ends one
+    prefs.putBool("suActive", false);
+#endif
     if (prefs.getBool("suActive", false)) {
         bool indef = prefs.getBool("suIndef", false);
         bool alreadyPassed = false;
@@ -1297,6 +1337,12 @@ void setup()
         ESP_LOGW("BOOT", "Reset reason: %s", why);
     }
 
+#ifdef EMERGENCY_BREATH
+    // wake the fleet unless the schedule says night: it reannounces, and every
+    // board is synced to this boot's clock and handed its distance again
+    if (!(msgHandler.isInSleepPhase() && !manualMode)) triggerWakeAll();
+#endif
+
     // no webserver, the serial bridge handles all communication
     enableLoopWDT(); // if loop() stalls past the watchdog timeout, panic with a backtrace
 }
@@ -1322,6 +1368,19 @@ void loop()
 
     if (lastTick + 5000 < millis()) {
         lastTick = millis();
+
+#ifdef EMERGENCY_BREATH
+        // whenever nothing else has the lamps: after the boot's wake (or 3 min
+        // into it), after every night, after a MIDI device took them over
+        const bool asleep = (msgHandler.isInSleepPhase() && !sleepScheduleOverride && !manualMode) ||
+                            sleepBroadcastTaskHandle != NULL || sleepUntilTaskHandle != NULL;
+        const bool waking = wakeNowTaskHandle != NULL && millis() < EMERGENCY_FIRST_START_MS;
+        // with no list it would fall back to one broadcast that never counts as running
+        const bool lamps = memcmp(msgHandler.getItemFromAddressList(0).address, MessageHandler::emptyAddress, 6) != 0;
+        if (lamps && !msgHandler.isWaveRunning() && !asleep && !waking && !msgHandler.musicActive()) {
+            startEmergencyBreath();
+        }
+#endif
         msgHandler.tickInactiveTimeout();
 
         // Clock checkpoint so a reboot restores approximate wall time without the

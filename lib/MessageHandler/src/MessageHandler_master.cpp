@@ -1700,6 +1700,10 @@ void MessageHandler::sendBreath(message_animation anim, int waveEveryMs) {
     }
 }
 
+bool MessageHandler::isWaveRunning() {
+    return waveHandle != NULL;
+}
+
 void MessageHandler::stopWave() {
     if (waveHandle == NULL) return;
     waveStop = true;
