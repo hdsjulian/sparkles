@@ -2312,20 +2312,25 @@ _BRAIN_PATH = os.environ.get("SPARKLES_BRAIN", os.path.join(_MUSE_DIR, "brain.js
 # ones join them in brain.json; these cannot be overwritten or deleted.
 _BRAIN_SIGNALS = ("alpha", "beta", "theta", "bpm", "still", "emg")
 _BRAIN_PRESETS = {
-    # a calm body alone must not light the room: it averages 0.57 here, under
-    # the 0.6 bias, while relaxing for real reaches 0.70
+    # relaxing brightens and jumping or shouting dims: the body weighs as much
+    # as the brain waves
+    "Balanced":         {"alpha": 2, "beta": 1, "theta": 0, "bpm": 1, "still": 1, "emg": 1},
     "Brain waves":      {"alpha": 2, "beta": 2, "theta": 0, "bpm": 0.5, "still": 0.25, "emg": 0.25},
     "Deep meditation":  {"alpha": 2, "beta": 1, "theta": 2, "bpm": 0.5, "still": 0.25, "emg": 0.25},
     "Calm body":        {"alpha": 0.5, "beta": 0.5, "theta": 0, "bpm": 2, "still": 1, "emg": 2},
     "Everything equal": {"alpha": 1, "beta": 1, "theta": 1, "bpm": 1, "still": 1, "emg": 1},
 }
 _BRAIN_DEFAULTS = {"ppg": True, "anchor": 40.0, "start": 0.3, "up": 0.1, "down": 0.15,
-                   "bias": 0.6, "minValue": 13, "maxValue": 200,
+                   "minValue": 13, "maxValue": 200,
+                   # calm on one scale for everybody, or against their arrival
+                   "reference": "absolute",
                    # the lamps follow how calm someone is now, or build up over time
-                   "model": "follow", "full": 0.8,
+                   "model": "follow", "calm": 0.5, "range": 0.25,
+                   # the page's two simple sliders, 0..1, these values in the middle
+                   "simple": True, "ease": 0.5, "lively": 0.5,
                    # a USB dongle whenever one is plugged in, else the built-in
                    "adapter": "auto",
-                   "weights": dict(_BRAIN_PRESETS["Brain waves"])}
+                   "weights": dict(_BRAIN_PRESETS["Balanced"])}
 # proc is the shell running `muse.py | muse_bridge.py`, so it owns two children
 # and has to be killed by process group, not pid. task keeps it running.
 _brain = {"proc": None, "task": None, "status": {}, "started": 0.0}
@@ -2339,6 +2344,8 @@ def _brain_load() -> dict:
         saved = {}
     settings = {**_BRAIN_DEFAULTS, **saved.get("settings", {})}
     settings["weights"] = {**_BRAIN_DEFAULTS["weights"], **settings.get("weights", {})}
+    for gone in ("bias", "full"):           # the calm point and range took over
+        settings.pop(gone, None)
     return {"listening": bool(saved.get("listening", False)), "settings": settings,
             "presets": saved.get("presets", {})}
 
@@ -2401,8 +2408,8 @@ async def _brain_spawn():
     s = _brain_config["settings"]
     muse = [sys.executable, "-u", os.path.join(_MUSE_DIR, "muse.py"), "--json",
             "--anchor", str(s["anchor"]), "--start", str(s["start"]), "--up", str(s["up"]),
-            "--down", str(s["down"]), "--bias", str(s["bias"]),
-            "--model", s["model"], "--full", str(s["full"])]
+            "--down", str(s["down"]), "--reference", s["reference"], "--model", s["model"],
+            "--calm", str(s["calm"]), "--range", str(s["range"])]
     if s["ppg"]:
         muse.append("--ppg")
     if s.get("adapter"):
@@ -2475,7 +2482,7 @@ async def brain_start(
     start: float = Query(default=0.3, ge=0.0, le=0.95),
     up: float = Query(default=0.1, ge=0.005, le=2.0),
     down: float = Query(default=0.15, ge=0.005, le=2.0),
-    bias: float = Query(default=0.6, ge=0.3, le=0.9),
+    reference: str = Query(default="absolute", pattern="^(absolute|arrival)$"),
     minValue: int = Query(default=13, ge=0, le=254),
     maxValue: int = Query(default=200, ge=1, le=255),
 ):
@@ -2491,7 +2498,7 @@ async def brain_start(
     _brain_config["listening"] = True
     _brain_config["settings"].update({
         "ppg": ppg, "anchor": anchor, "start": start, "up": up, "down": down,
-        "bias": bias, "minValue": minValue, "maxValue": max(maxValue, minValue + 1)})
+        "reference": reference, "minValue": minValue, "maxValue": max(maxValue, minValue + 1)})
     _brain_save()
     _brain_listen()
     return _ok("listening for the headband")
@@ -2588,19 +2595,30 @@ async def brain_tune(
     start: float | None = Query(default=None, ge=0.0, le=0.95),
     up: float | None = Query(default=None, ge=0.005, le=2.0),
     down: float | None = Query(default=None, ge=0.005, le=2.0),
-    full: float | None = Query(default=None, ge=0.55, le=1.0),
+    calm: float | None = Query(default=None, ge=0.05, le=0.95),
+    span: float | None = Query(default=None, ge=0.02, le=0.5, alias="range"),
     model: str | None = Query(default=None, pattern="^(follow|build)$"),
+    reference: str | None = Query(default=None, pattern="^(absolute|arrival)$"),
+    simple: bool | None = Query(default=None),
+    ease: float | None = Query(default=None, ge=0.0, le=1.0),
+    lively: float | None = Query(default=None, ge=0.0, le=1.0),
 ):
     """Change the lamp curve, for the page's sliders: kept for every later
-    start, and handed to the running pipeline at once if there is one."""
+    start, and handed to the running pipeline at once if there is one. The
+    simple sliders are kept too, but only the page reads them: it turns them
+    into the values muse.py gets."""
     changed = {name: value for name, value in (("start", start), ("up", up), ("down", down),
-                                               ("full", full), ("model", model))
+                                               ("calm", calm), ("range", span),
+                                               ("model", model), ("reference", reference),
+                                               ("simple", simple), ("ease", ease),
+                                               ("lively", lively))
                if value is not None}
     _brain_config["settings"].update(changed)
     _brain_save()
     if not _brain_running():
         return _ok("saved")
-    lines = "".join(f"set {name} {value}\n" for name, value in changed.items())
+    lines = "".join(f"set {name} {value}\n" for name, value in changed.items()
+                    if name not in ("simple", "ease", "lively"))
     try:
         _brain["proc"].stdin.write(lines.encode())
         await _brain["proc"].stdin.drain()
@@ -2642,25 +2660,45 @@ async def brain_record_stop():
     return _ok("stopped")
 
 
-@app.get("/brain/recordings")
-async def brain_recordings():
+def _brain_files(directory: str):
     try:
-        names = sorted((n for n in os.listdir(_BRAIN_RECORDINGS) if n.endswith(".jsonl")),
-                       reverse=True)
+        names = sorted((n for n in os.listdir(directory) if n.endswith(".jsonl")), reverse=True)
     except FileNotFoundError:
         names = []
-    return [{"name": n, "bytes": os.path.getsize(os.path.join(_BRAIN_RECORDINGS, n))}
-            for n in names]
+    return [{"name": n, "bytes": os.path.getsize(os.path.join(directory, n))} for n in names]
+
+
+def _brain_file(directory: str, name: str):
+    if "/" in name or not name.endswith(".jsonl"):
+        raise HTTPException(400, detail="bad file name")
+    path = os.path.join(directory, name)
+    if not os.path.isfile(path):
+        raise HTTPException(404, detail="no such file")
+    return FileResponse(path, media_type="application/x-ndjson", filename=name)
+
+
+@app.get("/brain/recordings")
+async def brain_recordings():
+    return _brain_files(_BRAIN_RECORDINGS)
 
 
 @app.get("/brain/recordings/{name}")
 async def brain_recording(name: str):
-    if "/" in name or not name.endswith(".jsonl"):
-        raise HTTPException(400, detail="bad recording name")
-    path = os.path.join(_BRAIN_RECORDINGS, name)
-    if not os.path.isfile(path):
-        raise HTTPException(404, detail="no such recording")
-    return FileResponse(path, media_type="application/x-ndjson", filename=name)
+    return _brain_file(_BRAIN_RECORDINGS, name)
+
+
+# every headband session, logged by muse.py whether anyone asked or not
+_BRAIN_SESSIONS = os.environ.get("SPARKLES_SESSIONS", os.path.join(_MUSE_DIR, "sessions"))
+
+
+@app.get("/brain/sessions")
+async def brain_sessions():
+    return _brain_files(_BRAIN_SESSIONS)
+
+
+@app.get("/brain/sessions/{name}")
+async def brain_session(name: str):
+    return _brain_file(_BRAIN_SESSIONS, name)
 
 
 @app.get("/brain/devices")

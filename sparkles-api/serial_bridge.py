@@ -296,7 +296,7 @@ class SerialBridge:
                     # does not replay a backlog of notes
                     if self.music_paused and source != "muse":
                         continue
-                    self.send_line(self._stamp_music_colors(line))
+                    self.send_line(self._stamp_music_colors(line, source))
         except Exception:
             pass
         finally:
@@ -497,12 +497,20 @@ class SerialBridge:
             logger.info("Master clock unset — pushing pi clock (not human-synced, better than nothing)")
             self._push_pi_clock()
 
-    def _stamp_music_colors(self, line: str) -> str:
+    def _stamp_music_colors(self, line: str, source: str | None = None) -> str:
         """Inject the configured hue/saturation so clients always render the current color."""
         try:
             msg = json.loads(line)
             cmd = msg.get("cmd")
-            if cmd == "aubio_shimmer":
+            if cmd == "aubio_shimmer" and source == "muse":
+                # the headband's calm: the shimmer colour at the calm point,
+                # redder as the lamps sink below it, whiter as they rise above
+                c = self.colors["shimmer"]
+                tone = max(-1.0, min(1.0, float(msg.pop("tone", 0.0) or 0.0)))
+                base = int(c["hue"]) * 255 // 360
+                msg["hue"] = int(round(base * (1.0 + min(tone, 0.0))))
+                msg["saturation"] = int(round(int(c["saturation"]) * (1.0 - max(tone, 0.0))))
+            elif cmd == "aubio_shimmer":
                 # config is the base color, aubio's pitch position (scale 0..1) rides
                 # on top: higher pitch pulls slightly redder and towards white — same
                 # dynamics as the original hardcoded 22->8 / 255->0 mapping

@@ -378,6 +378,12 @@ export const getBrainRecordings = () =>
 
 export const brainRecordingUrl = (name) => `${BASE}/brain/recordings/${encodeURIComponent(name)}`;
 
+// every headband session, logged on the pi
+export const getBrainSessions = () =>
+  fetch(`${BASE}/brain/sessions`).then(r => r.json());
+
+export const brainSessionUrl = (name) => `${BASE}/brain/sessions/${encodeURIComponent(name)}`;
+
 // how much each signal counts toward the lamps, and named sets of those
 const jsonPost = (url, body, method = 'POST') =>
   fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

@@ -15,23 +15,24 @@ second:
   worn                          on a head right now, with a short hold
 
 `settle` is the one meant to drive an installation. Putting the headband on
-starts a session; for the first --anchor seconds the visitor's own arrival
-level is learned, and after that the score follows how calm they are right
-now (--model follow), or keeps climbing for as long as they stay calmer than
-they arrived (--model build). Taking it off for SESSION_DROP seconds forgets
-them. The run itself never ends: it scans for the headband, stays connected
+starts a session, and once the brain signal is steady the score follows how
+calm the visitor is right now (--model follow), or keeps climbing for as long
+as they stay above the calm point (--model build). Taking it off for
+SESSION_DROP seconds forgets them. The run itself never ends: it scans for the headband, stays connected
 while it is switched on, and connects again when it comes back, so switching
 the headband on and putting it on is all a visitor has to do.
 
-Each signal is scored against the visitor's own arrival level — alpha (relaxed
-wakefulness), beta (active thinking), theta (deep meditation), heart rate,
-stillness and jaw tension — and evidence is their average, weighted from the
-Brain page: the calmer, the brighter. Weighting brain waves over the body
-matters, since sitting still while concentrating on a game reads as calm to
-stillness and the jaw. Closing your eyes raises alpha, and so the light; that
-is a real brain-wave effect, not a trick.
+Each signal — alpha (relaxed wakefulness), beta (active thinking), theta (deep
+meditation), heart rate, stillness and jaw tension — is scored on one scale
+for everybody, 0.5 being someone sitting quietly (ABSOLUTE), or against the
+visitor's own arrival level (--reference arrival). Evidence is their average,
+weighted from the Brain page: the calmer, the brighter. Brain waves weigh as
+much as the body by default: sitting still while concentrating on a game reads
+as calm to stillness and the jaw, while jumping or shouting has to dim the
+lamps whatever the brain waves say. Closing your eyes raises alpha, and so the
+light; that is a real brain-wave effect, not a trick.
 
-The baseline is only learned once the brain signal is steady: enough
+The arrival baseline is only learned once the brain signal is steady: enough
 electrodes in contact for a while, their level no longer falling as they
 settle onto the skin. Learned straight away it caught the headband going on,
 and anything after that looked calm.
@@ -45,8 +46,8 @@ Run:
     python muse.py --json          # one JSON object per line, for piping
 
 Type `reset` and enter while it runs to learn the baseline again, or
-`set up 0.2` (start, up, down or full) or `set model build` to change the
-lamp curve on the fly.
+`set up 0.2` (start, up, down, calm or range) or `set model build` to change
+the lamp curve on the fly.
 
 The headband must not be connected to the Muse phone app at the same time, and
 on macOS the terminal needs Bluetooth permission (System Settings → Privacy).
@@ -146,12 +147,22 @@ MOVING = 0.0035         # accelerometer spread, g, a table never reaches (0.0023
 STEADY_CHANNELS = 3
 STEADY_FOR = 10.0
 STEADY_DRIFT = 1.25
-# Evidence needed to hold the level, where 0.5 is exactly how the visitor
-# arrived. Above 0.5 so the score is not a ratchet: drifting back to your
-# arrival state has to let the light recede, or the room stays lit for someone
-# who settled once and then went back to fidgeting.
-EVIDENCE_BIAS = 0.6      # overridden by --bias in main
 MODELS = ("follow", "build")
+REFERENCES = ("absolute", "arrival")
+# The absolute scale: what someone sitting quietly at a desk reads, from the
+# desk and talk recordings of 2026-10-25 and 27. Each signal scores 0.5 there,
+# and a step better or worse (a doubling, or 8 bpm) moves it to 0.73 or 0.27.
+# alpha, beta and theta are shares of the three together: delta, mostly blinks
+# and movement, was 40-90% of all four and swamped them.
+ABSOLUTE = {
+    # name: (seated level, better when lower, ratio, step)
+    "alpha": (0.27,  False, True,  1.0),    # 0.23-0.30 at a desk
+    "beta":  (0.15,  True,  True,  1.0),    # 0.08-0.30
+    "theta": (0.55,  False, True,  1.0),    # 0.37-0.67
+    "bpm":   (66.0,  True,  False, 8.0),    # 63-66
+    "still": (0.005, True,  True,  1.0),    # 0.003-0.006 g sitting, past 0.012 moving
+    "emg":   (2e4,   True,  True,  1.0),    # 1.3-2.1e4, past 1e5 talking
+}
 
 
 def _uuid(short: int) -> str:
@@ -182,20 +193,30 @@ parser.add_argument("--smooth",   type=float, default=0.3,
                     help="EMA factor for band powers, 0..1 (lower = smoother)")
 parser.add_argument("--ppg",      action="store_true",
                     help="Also stream PPG and report heart rate")
+parser.add_argument("--reference", choices=REFERENCES, default="absolute",
+                    help="absolute: every visitor on the same scale, 0.5 being someone "
+                         "sitting quietly. arrival: against how this visitor was over "
+                         "their first --anchor seconds (default absolute)")
 parser.add_argument("--anchor",   type=float, default=40.0,
-                    help="Seconds of a new session spent learning the visitor's "
-                         "arrival level, while settle comes up to --start (default 40)")
+                    help="With --reference arrival, seconds of a new session spent "
+                         "learning the visitor's arrival level, while settle comes up "
+                         "to --start (default 40)")
+parser.add_argument("--calm",     type=float, default=0.5,
+                    help="The calm point: evidence at which the lamps sit at --start, "
+                         "in their middle colour. Calmer, they grow brighter and "
+                         "whiter, tenser dimmer and redder (default 0.5)")
+parser.add_argument("--range",    type=float, default=0.25,
+                    help="follow: evidence this far above the calm point lights the "
+                         "lamps fully, as far below it leaves a faint red glow "
+                         "(default 0.25)")
 parser.add_argument("--start",    type=float, default=0.3,
-                    help="Settle at evidence 0.5, exactly as they arrived: where a "
-                         "session starts once the baseline is learned, so getting "
-                         "tenser visibly dims the lamps too (default 0.3)")
+                    help="Settle at the calm point; with --reference arrival also "
+                         "where a session starts once the baseline is learned "
+                         "(default 0.3)")
 parser.add_argument("--model",    choices=MODELS, default="follow",
                     help="follow: the lamps sit at a brightness that matches how calm "
                          "the visitor is right now. build: they keep climbing while "
-                         "the visitor stays calmer than they arrived (default follow)")
-parser.add_argument("--full",     type=float, default=0.8,
-                    help="follow: evidence at which the lamps are fully lit; its "
-                         "mirror below 0.5 dims them to the faint glow (default 0.8)")
+                         "the visitor stays above the calm point (default follow)")
 parser.add_argument("--up",       type=float, default=0.1,
                     help="Increase factor: the share of the way up closed per second "
                          "— to full at perfect evidence (build), to where the "
@@ -204,11 +225,8 @@ parser.add_argument("--down",     type=float, default=0.15,
                     help="Degradation factor: the same on the way down (default "
                          "0.15, halfway in 4.6 s)")
 parser.add_argument("--weights",  default=None,
-                    help="How much each signal counts, e.g. alpha=2,beta=2,theta=0,"
-                         "bpm=0.5,still=0.25,emg=0.25 (default: those, the Brain waves preset)")
-parser.add_argument("--bias",     type=float, default=0.6,
-                    help="Evidence needed to hold the level, where 0.5 is exactly "
-                         "how they arrived (default 0.6 — lower is easier to earn)")
+                    help="How much each signal counts, e.g. alpha=2,beta=1,theta=0,"
+                         "bpm=1,still=1,emg=1 (default: those, the Balanced preset)")
 parser.add_argument("--flat-uv",  type=float, default=FLAT_UV,
                     help=f"Below this 2-44Hz amplitude an electrode counts as "
                          f"detached (default {FLAT_UV})")
@@ -230,9 +248,10 @@ parser.add_argument("--soak",     type=float, default=None, metavar="MINUTES",
 args = parser.parse_args()
 
 PRESET = args.preset or ("p50" if args.ppg else "p21")
-EVIDENCE_BIAS = args.bias
 # How much each signal counts toward evidence, changed live from the Brain page.
-WEIGHTS = {"alpha": 2.0, "beta": 2.0, "theta": 0.0, "bpm": 0.5, "still": 0.25, "emg": 0.25}
+# The body weighs as much as the brain waves, so jumping or shouting dims the
+# lamps as surely as relaxing brightens them.
+WEIGHTS = {"alpha": 2.0, "beta": 1.0, "theta": 0.0, "bpm": 1.0, "still": 1.0, "emg": 1.0}
 for pair in (args.weights or "").split(","):
     name, _, value = pair.partition("=")
     if name.strip() in WEIGHTS and value.strip():
@@ -434,6 +453,13 @@ class Baseline:
         self.med = None
         self.scale = 1.0
 
+    @classmethod
+    def fixed(cls, level, better_when_lower, ratio, step):
+        """Not learned at all: a level on the absolute scale, and its step."""
+        b = cls(better_when_lower, ratio=ratio, floor=step)
+        b.med, b.scale = b._value(level), step
+        return b
+
     def _value(self, x):
         return math.log2(max(float(x), 1e-12)) if self.ratio else float(x)
 
@@ -470,30 +496,45 @@ class Baseline:
 
 
 def _lamp_target(evidence):
-    """follow's brightness for this much evidence: --start at 0.5, exactly as
-    the visitor arrived, full at --full, and the faint glow at its mirror below
-    0.5, straight lines between. Evidence rarely gets near either end, so a
-    line over all of 0..1 would keep the lamps in a narrow band."""
-    span = max(args.full - 0.5, 0.01)
-    if evidence >= 0.5:
-        return min(1.0, args.start + (1.0 - args.start) * (evidence - 0.5) / span)
-    return max(0.0, args.start * (1.0 - (0.5 - evidence) / span))
+    """follow's brightness for this much evidence: --start at the calm point,
+    full --range above it and the faint glow --range below, straight lines
+    between. Evidence rarely gets near 0 or 1, so a line over all of it would
+    keep the lamps in a narrow band."""
+    span = max(args.range, 0.01)
+    if evidence >= args.calm:
+        return min(1.0, args.start + (1.0 - args.start) * (evidence - args.calm) / span)
+    return max(0.0, args.start * (1.0 - (args.calm - evidence) / span))
+
+
+def _tone(level):
+    """Where the lamps stand against the calm point, -1..1: -1 the faint glow,
+    0 the calm point's brightness, 1 full. serial_bridge colours by it, red
+    below the calm point and white above."""
+    if level < args.start:
+        return level / max(args.start, 1e-6) - 1.0
+    return (level - args.start) / max(1.0 - args.start, 1e-6)
 
 
 class Settle:
     """Turns the per-frame channels into one slow 0..1 score.
 
+    Calm is measured on one absolute scale for everybody (--reference
+    absolute), or against how calm this visitor was when they arrived
+    (arrival). Against arrival, the lamps at a live test came up to the
+    starting brightness for every visitor and stayed there: someone who sits
+    down calm has nothing left to improve on.
+
     follow: the score eases toward a brightness that matches how calm the
     visitor is right now, so the room breathes with them — a little calmer, a
     little brighter, and back down when they tense up.
 
-    build: rises only while the visitor's brain waves are calmer than when they
-    arrived, quickly at first and ever slower toward full, and falls the same
-    way toward dark — fast enough that tensing up is visibly punished within a
-    few seconds, slow enough that nobody can sprint it. The only way to win is
-    to be patient. Left to run, though, it ends up at one end or the other: a
-    minute a little under the bias and it sat at dark through every calmer
-    moment after, so the lamps looked switched rather than dimmed."""
+    build: rises only while the visitor is above the calm point, quickly at
+    first and ever slower toward full, and falls the same way toward dark —
+    fast enough that tensing up is visibly punished within a few seconds, slow
+    enough that nobody can sprint it. The only way to win is to be patient.
+    Left to run, though, it ends up at one end or the other: a minute a little
+    under the calm point and it sat at dark through every calmer moment after,
+    so the lamps looked switched rather than dimmed."""
 
     def __init__(self):
         self.last_t = None      # deliberately not cleared by reset()
@@ -505,6 +546,11 @@ class Settle:
         self.level = 0.0
         self.frozen = False
         self.lost_since = None
+        if args.reference == "absolute":
+            # nothing to learn: everybody is scored on the same scale
+            self.base = {n: Baseline.fixed(*ref) for n, ref in ABSOLUTE.items()}
+            self.frozen = True
+            return
         self.base = {
             "alpha": Baseline(False, ratio=True),   # relaxed wakefulness, up is calm
             "beta":  Baseline(True, ratio=True),    # active thinking, down is calm
@@ -528,6 +574,11 @@ class Settle:
 
     def update(self, now: float, dt: float, live: bool, ch: dict,
                steady: bool = True) -> dict:
+        if args.reference == "absolute":
+            waves = sum(ch.get(b) or 0.0 for b in ("alpha", "beta", "theta"))
+            if waves > 0:
+                ch = {**ch, **{b: ch[b] / waves for b in ("alpha", "beta", "theta")
+                               if ch.get(b) is not None}}
         self.last = ch
         # A gap in calls means the link was down. A few seconds of that is a
         # dropped connection, not a new person — only a long one starts over.
@@ -555,8 +606,11 @@ class Settle:
             # yet, the lamps stay at their faint glow
             if not steady:
                 return {"settle": self.level, "session": 0.0, "phase": "settling"}
-            log.info("new session — brain signal steady, learning their baseline "
-                     "for %.0fs", args.anchor)
+            if self.frozen:
+                log.info("new session — brain signal steady, the lamps follow them now")
+            else:
+                log.info("new session — brain signal steady, learning their baseline "
+                         "for %.0fs", args.anchor)
             self.t0 = now
         elapsed = now - self.t0
 
@@ -575,9 +629,9 @@ class Settle:
 
         scored = {n: b.score(ch.get(n)) for n, b in self.base.items()}
         rounded = {k: (None if v is None else round(v, 3)) for k, v in scored.items()}
-        # How much calmer than at arrival each signal is, averaged by the
-        # weights chosen on the Brain page: the calmer, the brighter. A signal
-        # without a score yet, or weighted 0, does not count.
+        # How calm each signal reads, averaged by the weights chosen on the
+        # Brain page: the calmer, the brighter. A signal without a score yet,
+        # or weighted 0, does not count.
         used = [(WEIGHTS.get(n, 0.0), v) for n, v in scored.items()
                 if v is not None and WEIGHTS.get(n, 0.0) > 0]
         total = sum(w for w, _ in used)
@@ -598,10 +652,10 @@ class Settle:
             # visitor who is settling straight away and the last of it is slow
             # to earn, and tensing up dims a bright room fast but never quite to
             # dark. --up and --down are those shares per second at full
-            # strength, and merely returning to the arrival state gives a gentle
-            # negative drift.
-            gap = evidence - EVIDENCE_BIAS
-            drift = gap / (1.0 - EVIDENCE_BIAS) if gap >= 0 else gap / EVIDENCE_BIAS
+            # strength.
+            calm = min(max(args.calm, 0.01), 0.99)
+            gap = evidence - calm
+            drift = gap / (1.0 - calm) if gap >= 0 else gap / calm
             drift = max(-1.0, min(1.0, drift))
             if drift >= 0:
                 self.level += args.up * drift * (1.0 - self.level) * dt
@@ -674,21 +728,46 @@ def _heart_rate(ppg: np.ndarray):
 RECORD_DIR = os.environ.get("SPARKLES_RECORDINGS",
                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings"))
 RECORD_LIMIT = 180.0    # seconds a test waits for a steady signal and its baseline
+# Every headband session is logged whole, asked for or not, so an evening of
+# visitors can be gone through the next day. An hour is about 80 MB; the
+# oldest logs go once they add up to SESSION_KEEP.
+SESSION_DIR = os.environ.get("SPARKLES_SESSIONS",
+                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions"))
+SESSION_KEEP = 2e9
+
+
+def _prune(directory, keep):
+    """Delete the oldest logs until the rest add up to no more than `keep` bytes."""
+    try:
+        files = sorted((os.path.join(directory, n) for n in os.listdir(directory)
+                        if n.endswith(".jsonl")), key=os.path.getmtime)
+    except FileNotFoundError:
+        return
+    total = sum(os.path.getsize(f) for f in files)
+    for f in files:
+        if total <= keep:
+            break
+        total -= os.path.getsize(f)
+        os.remove(f)
+        log.info("removed %s, session logs are kept under %.0f MB",
+                 os.path.basename(f), keep / 1e6)
 
 
 class Recording:
     """One guided test, written to disk raw enough to be scored again offline.
 
-    The baseline is learned afresh first, the same way for every test (eyes
-    open, sitting calmly), then the condition runs for `secs` from the moment
-    the baseline is set. Every eeg, accelerometer and ppg packet goes in as it
+    The score starts over first and waits for a steady signal — against
+    arrival the baseline is learned afresh too, the same way for every test
+    (eyes open, sitting calmly) — then the condition runs for `secs` from the
+    moment the lamps follow. Every eeg, accelerometer and ppg packet goes in as it
     arrives, and every frame with the scores the lamps used, so a new rule can
     be tried on the same minutes of somebody's head instead of a new session."""
 
-    def __init__(self, label, secs):
-        os.makedirs(RECORD_DIR, exist_ok=True)
+    def __init__(self, label, secs, directory=None):
+        directory = directory or RECORD_DIR
+        os.makedirs(directory, exist_ok=True)
         self.name = f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_{label}.jsonl"
-        self.f = open(os.path.join(RECORD_DIR, self.name), "w")
+        self.f = open(os.path.join(directory, self.name), "w")
         self.label, self.secs = label, secs
         self.t0 = time.monotonic()
         self.stage = "baseline"
@@ -697,12 +776,11 @@ class Recording:
         self.write({"type": "meta", "label": label, "seconds": secs,
                     "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "settings": {k: getattr(args, k) for k in
-                                 ("model", "anchor", "start", "up", "down", "full", "bias",
-                                  "window", "smooth")},
+                                 ("reference", "model", "anchor", "start", "up", "down",
+                                  "calm", "range", "window", "smooth")},
                     "weights": dict(WEIGHTS),
                     "steady": {"channels": STEADY_CHANNELS, "for": STEADY_FOR,
                                "drift": STEADY_DRIFT}})
-        log.info("recording a %s test to %s", label, self.name)
 
     def write(self, rec):
         rec["t"] = round(time.monotonic() - self.t0, 3)
@@ -716,7 +794,7 @@ class Recording:
             if out["phase"] == "live":
                 self.stage, self.since = "condition", now
                 self.write({"type": "mark", "stage": "condition"})
-                log.info("%s test: baseline set, %.0fs of the condition now",
+                log.info("%s test: under way, %.0fs of the condition now",
                          self.label, self.secs)
             elif now - self.t0 > RECORD_LIMIT:
                 return "no steady signal"
@@ -742,7 +820,7 @@ class Recording:
         fr = self.frames
         mean = lambda xs: round(float(np.mean(xs)), 3) if xs else None
         ev = [f["evidence"] for f in fr if f.get("evidence") is not None]
-        bias = fr[0]["bias"] if fr else EVIDENCE_BIAS
+        calm = fr[0]["calm_point"] if fr else args.calm
         scores = {}
         for f in fr:
             for k, v in (f.get("scores") or {}).items():
@@ -750,13 +828,42 @@ class Recording:
                     scores.setdefault(k, []).append(v)
         return {"label": self.label, "outcome": outcome, "file": self.name,
                 "seconds": round(time.monotonic() - self.since) if self.since else 0,
-                "evidence": mean(ev), "bias": bias,
-                "above_bias": mean([1.0 if e > bias else 0.0 for e in ev]),
+                "evidence": mean(ev), "calm_point": calm,
+                "above_calm_point": mean([1.0 if e > calm else 0.0 for e in ev]),
                 "settle": ({"start": fr[0]["settle"], "end": fr[-1]["settle"],
                             "max": max(f["settle"] for f in fr)} if fr else None),
                 "scores": {k: mean(v) for k, v in scores.items()},
                 "bands": {b: mean([f[b] for f in fr]) for b in BANDS} if fr else {},
                 "contact": mean([f["contact"] for f in fr])}
+
+
+class SessionLog(Recording):
+    """Every headband session, from the moment it is worn until it is off for
+    good, in the guided tests' format: raw enough to be scored again offline
+    with another calm point, other weights or the other way of measuring. A
+    setting changed on the way is marked where it happened."""
+
+    def __init__(self):
+        _prune(SESSION_DIR, SESSION_KEEP)
+        super().__init__("session", None, SESSION_DIR)
+        self.stage = "session"
+        self.since = self.last_frame = self.t0
+        log.info("logging this session to %s", self.name)
+
+    def frame(self, out):
+        now = time.monotonic()
+        self.write({"type": "frame", **out})
+        self.last_frame = now
+        # one a second is plenty for the summary, and an evening of them fits
+        if not self.frames or now - self.frames[-1]["_at"] >= 1.0:
+            self.frames.append({**out, "_at": now})
+
+    def finish(self, outcome):
+        summary = self.summary(outcome)
+        self.write({"type": "summary", **summary})
+        self.f.close()
+        log.info("session %s after %ds, logged to %s", outcome, summary["seconds"], self.name)
+        return summary
 
 
 class Muse:
@@ -801,6 +908,18 @@ class Muse:
         self.signal = deque()
         self.recording = None       # a guided test under way
         self.recorded = None        # the last test's summary, for the page
+        self.session = None         # the log of whoever is wearing it
+
+    def _log(self, rec):
+        """A raw packet or a change into the guided test and session log."""
+        for r in (self.recording, self.session):
+            if r:
+                r.write(dict(rec))
+
+    def end_session(self, outcome):
+        if self.session:
+            self.session.finish(outcome)
+            self.session = None
 
     # notification handlers ------------------------------------------------
 
@@ -831,9 +950,9 @@ class Muse:
             self.packets += 1
             self.total_packets += 1
             buf.extend(samples)
-            if self.recording:
-                self.recording.write({"type": "eeg", "ch": channel, "i": index,
-                                      "v": [round(v, 2) for v in samples]})
+            if self.recording or self.session:
+                self._log({"type": "eeg", "ch": channel, "i": index,
+                           "v": [round(v, 2) for v in samples]})
             if channel in FRONTAL:
                 self._check_blink(samples)
         return handler
@@ -876,17 +995,16 @@ class Muse:
         self.accel = samples[-1]
         for x, y, z in samples:
             self.acc_mag.append(math.sqrt(x * x + y * y + z * z))
-        if self.recording:
-            self.recording.write({"type": "acc",
-                                  "v": [[round(c, 4) for c in s] for s in samples]})
+        if self.recording or self.session:
+            self._log({"type": "acc", "v": [[round(c, 4) for c in s] for s in samples]})
 
     def on_ppg(self, _sender, data: bytearray):
         if len(data) < 20:
             return
         samples = _unpack_ppg(bytes(data))
         self.ppg.extend(samples)
-        if self.recording:
-            self.recording.write({"type": "ppg", "v": samples})
+        if self.recording or self.session:
+            self._log({"type": "ppg", "v": samples})
 
     def on_telemetry(self, _sender, data: bytearray):
         if len(data) < 10:
@@ -940,37 +1058,51 @@ class Muse:
         """Forget the visitor's arrival level and learn it again, link untouched.
         The score starts over with it: a baseline it was not measured against
         would make the current level meaningless."""
-        log.info("baseline reset by hand — learning it again")
+        log.info("reset by hand — the score starts over")
         self.settle.reset()
+        self._log({"type": "reset"})
 
     def tune(self, name, value):
         """The lamp curve, changed under a running session from the Brain
         page. A new start level also moves the lamps there now, so it can be
         judged by eye instead of waiting out another baseline window."""
-        if name == "model":
-            if value in MODELS:
-                args.model = value
-                log.info("lamps now %s", "follow calm" if value == "follow" else "build up")
+        if name in ("model", "reference"):
+            if value not in (MODELS if name == "model" else REFERENCES) \
+                    or value == getattr(args, name):
+                return
+            setattr(args, name, value)
+            log.info("%s now %s", name, value)
+            if name == "reference":
+                # the scores mean something else now. Against arrival the
+                # baseline is learned afresh; on the absolute scale the lamps
+                # glide on from where they are.
+                level = self.settle.level
+                self.settle.reset()
+                if value == "absolute":
+                    self.settle.level = level
+        elif name in ("start", "up", "down", "calm", "range"):
+            setattr(args, name, value)
+            log.info("%s set to %.2f", name, value)
+            if name == "start" and self.settle.frozen:
+                self.settle.level = value
+        else:
             return
-        if name not in ("start", "up", "down", "full"):
-            return
-        setattr(args, name, value)
-        log.info("%s set to %.2f", name, value)
-        if name == "start" and self.settle.frozen:
-            self.settle.level = value
+        self._log({"type": "set", name: value})
 
     def weigh(self, signal, value):
         """How much one signal counts, changed under a running session."""
         if signal in WEIGHTS:
             WEIGHTS[signal] = max(0.0, value)
             log.info("%s weighs %.2f", signal, WEIGHTS[signal])
+            self._log({"type": "set", "weight": signal, "value": WEIGHTS[signal]})
 
     def record(self, label, secs):
-        """A guided test: the baseline is learned again first, the same way for
-        every test, then `secs` of the condition are recorded."""
+        """A guided test: the score starts over first, the same way for every
+        test, then `secs` of the condition are recorded."""
         if self.recording:
             self.recorded = self.recording.finish("replaced")
         self.recording = Recording(label, secs)
+        log.info("recording a %s test to %s", label, self.recording.name)
         self.settle.reset()
 
     def stop_recording(self):
@@ -1138,12 +1270,13 @@ class Muse:
         while self.signal and now - self.signal[0][0] > STEADY_FOR + 1.0:
             self.signal.popleft()
 
+        emg = self._emg(noise, good)
         st = self.settle.update(now, dt, on_head, {
             "alpha": rel["alpha"],
             "beta":  rel["beta"],
             "theta": rel["theta"],
             "still": still,
-            "emg":   self._emg(noise, good),
+            "emg":   emg,
             "bpm":   bpm,
         }, steady=self._steady(now))
 
@@ -1174,13 +1307,30 @@ class Muse:
                          for ch, a in amps.items()},
             "evidence": (None if st.get("evidence") is None
                          else round(st["evidence"], 3)),
-            "bias": EVIDENCE_BIAS,
+            "calm_point": args.calm,
+            # where the lamps stand against the calm point, for their colour
+            "tone": round(_tone(st["settle"]), 3),
             "scores": st.get("scores", {}),
         }
         if bpm:
             out["bpm"] = round(bpm, 1)
         if self.battery is not None:
             out["battery"] = round(self.battery, 1)
+        # the body's raw values, as the scores saw them, for scoring again offline
+        out["still"] = None if still is None else round(still, 5)
+        out["emg"] = None if emg is None else float(f"{emg:.3g}")
+
+        # every session is logged, from the headband going on until it has been
+        # off for SESSION_DROP or the link gone for longer than LINK_GRACE
+        if self.session and self.off_for > SESSION_DROP:
+            self.end_session("taken off")
+        elif self.session and now - self.session.last_frame > LINK_GRACE:
+            self.end_session("link lost")
+        if self.session is None and worn:
+            self.session = SessionLog()
+        if self.session:
+            self.session.frame(out)
+
         if self.recording:
             outcome = self.recording.frame(out)
             if outcome:
@@ -1584,8 +1734,8 @@ def _read_commands(loop, muse, stream):
         words = line.split()
         if words == ["reset"]:
             call = (muse.reset_baseline,)
-        elif len(words) == 3 and words[:2] == ["set", "model"]:
-            call = (muse.tune, "model", words[2])
+        elif len(words) == 3 and words[:2] in (["set", "model"], ["set", "reference"]):
+            call = (muse.tune, words[1], words[2])
         elif len(words) == 3 and words[0] == "set":
             try:
                 call = (muse.tune, words[1], float(words[2]))
@@ -1665,6 +1815,7 @@ async def main():
         log.info("stopping — link torn down")
     finally:
         muse.stop_recording()       # a test cut short still leaves its file whole
+        muse.end_session("stopped")
         muse.stability.summary()
         lock.close()
 

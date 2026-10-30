@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { brainStart, brainStop, brainReset, brainTune, getBrainStatus, getBrainDevices,
            brainRecord, brainRecordStop, getBrainRecordings, brainRecordingUrl,
+           getBrainSessions, brainSessionUrl,
            brainWeights, getBrainPresets, brainPresetSave, brainPresetDelete } from '$lib/api.js';
   import { brainStatus } from '$lib/stores.js';
 
@@ -16,30 +17,68 @@
   // setting that works survives the next session
   const SETTINGS_KEY = 'brain.settings';
   let anchor = 15;
-  let bias = 0.5;
+  // calm on one scale for everybody, or against how each visitor arrived
+  let reference = 'absolute';
   // brightness on a head before they settle — not the old minValue, which also
   // lit the lamps with nobody wearing it, so a saved one is left behind
   let wornValue = 13;
   let maxValue = 200;
   let ppg = true;
-  // the lamp curve, live: follow calm right now or build up over time, where a
-  // session starts, where it is full, and how fast it climbs and sinks
+  // the lamp curve, live: follow calm right now or build up over time, the
+  // calm point and the brightness there, how far either side is full or a
+  // faint glow, and how fast it climbs and sinks
   let model = 'follow';
+  let calm = 0.5;
+  let range = 0.25;
   let startLevel = 0.3;
-  let full = 0.8;
   let up = 0.1;
   let down = 0.15;
+  // or all of that from two sliders, 0..1, with those values in the middle
+  let simple = true;
+  let ease = 0.5;
+  let lively = 0.5;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
-    if (saved) ({ anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down } =
-      { anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down, ...saved });
+    if (saved) ({ anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+                  simple, ease, lively } =
+      { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+        simple, ease, lively, ...saved });
   } catch { /* no storage here — defaults are fine */ }
 
   function save() {
     try {
-      localStorage.setItem(SETTINGS_KEY,
-        JSON.stringify({ anchor, bias, wornValue, maxValue, ppg, model, startLevel, full, up, down }));
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(
+        { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+          simple, ease, lively }));
     } catch { /* not persisted, still works */ }
+  }
+
+  // easy → hard moves the calm point up and the brightness there down;
+  // gentle → lively narrows the range and quickens the glide both ways
+  const lerp3 = (lo, mid, hi, x) => x < 0.5 ? lo + (mid - lo) * x * 2 : mid + (hi - mid) * (x - 0.5) * 2;
+  const r2 = x => Math.round(x * 100) / 100;
+
+  function fromSimple(ease, lively) {
+    return {
+      calm: r2(lerp3(0.35, 0.5, 0.65, ease)),
+      start: r2(lerp3(0.4, 0.3, 0.2, ease)),
+      range: r2(lerp3(0.4, 0.25, 0.12, lively)),
+      up: r2(lerp3(0.05, 0.1, 0.3, lively)),
+      down: r2(lerp3(0.08, 0.15, 0.45, lively)),
+    };
+  }
+
+  // the detailed sliders follow, so switching simple off shows what it set
+  function applySimple() {
+    const v = fromSimple(ease, lively);
+    ({ calm, range, up, down } = v);
+    startLevel = v.start;
+    tune({ ...v, simple, ease, lively });
+  }
+
+  function useSimple() {
+    if (simple) applySimple();
+    else tune({ simple });
   }
 
   function useModel(m) {
@@ -47,11 +86,18 @@
     tune({ model });
   }
 
+  // against arrival the baseline is learned afresh; on the absolute scale
+  // the lamps glide on from where they are
+  function useReference(r) {
+    reference = r;
+    tune({ reference });
+  }
+
   // where follow is taking the lamps for this much evidence, as muse.py has it
-  function target(ev, start, full) {
-    const span = Math.max(full - 0.5, 0.01);
-    return ev >= 0.5 ? Math.min(1, start + (1 - start) * (ev - 0.5) / span)
-                     : Math.max(0, start * (1 - (0.5 - ev) / span));
+  function target(ev, calm, range, start) {
+    const span = Math.max(range, 0.01);
+    return ev >= calm ? Math.min(1, start + (1 - start) * (ev - calm) / span)
+                      : Math.max(0, start * (1 - (calm - ev) / span));
   }
 
   // a slider let go: kept here and on the pi, and handed to a running
@@ -98,13 +144,12 @@
   }
 
   $: evidence = s.evidence ?? null;
-  $: activeBias = s.bias ?? bias;
   $: scores = Object.entries(s.scores ?? {});
-  $: heading = evidence === null ? null : target(evidence, startLevel, full);
+  $: heading = evidence === null ? null : target(evidence, calm, range, startLevel);
   $: trend = evidence === null ? null
     : model === 'follow' ? (Math.abs(heading - settle) < 0.02 ? 'holding'
                             : heading > settle ? 'rising' : 'falling')
-    : evidence > activeBias ? 'rising'
+    : evidence > calm ? 'rising'
     : settle > 0 ? 'falling' : 'holding at dark';
 
   const scoreName = {
@@ -193,9 +238,11 @@
       const st = await getBrainStatus();
       if (!synced && st.settings) {
         const p = st.settings;
-        ppg = p.ppg; anchor = p.anchor; bias = p.bias; wornValue = p.minValue;
+        ppg = p.ppg; anchor = p.anchor; wornValue = p.minValue;
         maxValue = p.maxValue; startLevel = p.start; up = p.up; down = p.down;
-        model = p.model ?? model; full = p.full ?? full;
+        reference = p.reference ?? reference; model = p.model ?? model;
+        calm = p.calm ?? calm; range = p.range ?? range;
+        simple = p.simple ?? simple; ease = p.ease ?? ease; lively = p.lively ?? lively;
         if (p.weights) weights = { ...weights, ...p.weights };
         synced = true;
       }
@@ -220,7 +267,7 @@
     try {
       save();
       history = [];
-      const r = await brainStart({ ppg, anchor, bias, minValue: wornValue, maxValue,
+      const r = await brainStart({ ppg, anchor, reference, minValue: wornValue, maxValue,
                                    start: startLevel, up, down });
       if (r.status === false) throw new Error(r.detail ?? 'failed to start');
       running = true;
@@ -251,8 +298,11 @@
     finally { busy = false; }
   }
 
-  // guided tests: each learns the baseline again (eyes open, sitting calmly),
-  // then records a condition, so the scoring can be judged and re-run offline
+  $: absolute = reference === 'absolute';
+
+  // guided tests: each starts the score over (against arrival, learning the
+  // baseline again, eyes open and sitting calmly), then records a condition,
+  // so the scoring can be judged and re-run offline
   const tests = [
     { label: 'meditation', name: 'Meditation',
       task: 'Close your eyes. Breathe slowly and let thoughts pass without following them.' },
@@ -272,6 +322,11 @@
 
   async function loadRecordings() {
     try { recordings = await getBrainRecordings(); } catch { /* listed next time */ }
+  }
+
+  let sessions = [];
+  async function loadSessions() {
+    try { sessions = await getBrainSessions(); } catch { /* listed next time */ }
   }
 
   async function runTest(label) {
@@ -294,6 +349,7 @@
 
   onMount(() => {
     loadRecordings();
+    loadSessions();
     loadPresets();
     refresh();
     scan();
@@ -308,9 +364,9 @@
   Settling score straight to brightness on every lamp that is powered on,
   whenever someone wears the headband. Once started the pi listens all the
   time, through restarts and reboots, until Stop. Switch the headband on and
-  put it on: the microphone and keyboard step back, the lamps come up while
-  your baseline is learned, then follow you. Take it off and the lamps go back
-  to the microphone.
+  put it on: the microphone and keyboard step back and the lamps follow how
+  calm you are, brighter and whiter as you relax, dimmer and redder as you
+  tense up or move. Take it off and the lamps go back to the microphone.
 </p>
 
 {#if error}<div class="error">{error}</div>{/if}
@@ -319,7 +375,7 @@
   <div class="row">
     {#if running}
       <button class="stop" on:click={stop} disabled={busy}>Stop listening</button>
-      <button class="reset" on:click={reset} disabled={busy}>Reset baseline</button>
+      <button class="reset" on:click={reset} disabled={busy}>{absolute ? 'Start over' : 'Reset baseline'}</button>
     {:else}
       <button class="start" on:click={start} disabled={busy}>Start listening</button>
     {/if}
@@ -393,7 +449,8 @@
     </div>
     <label class="dim">Length <select bind:value={testMinutes}>
       <option value={2}>2</option><option value={3}>3</option><option value={5}>5</option>
-    </select> minutes, after the baseline is learned again with your eyes open</label>
+    </select> minutes, {absolute ? 'once the brain signal is steady'
+      : 'after the baseline is learned again with your eyes open'}</label>
   {/if}
 
   {#if result}
@@ -403,8 +460,8 @@
         — no steady brain signal within 3 minutes; check the fit and try again.
       {:else}
         {result.outcome === 'done' ? '' : `(${result.outcome} after ${clock(result.seconds)})`}
-        <div>Evidence {num(result.evidence)} on average, above the bias ({num(result.bias)})
-          {pct(result.above_bias)} of the time.</div>
+        <div>Evidence {num(result.evidence)} on average, above the calm point ({num(result.calm_point)})
+          {pct(result.above_calm_point)} of the time.</div>
         {#if result.settle}
           <div>Lamp {num(result.settle.start)} → {num(result.settle.end)}, highest {num(result.settle.max)}.</div>
         {/if}
@@ -424,6 +481,14 @@
       {/each}
     </details>
   {/if}
+  <details on:toggle={e => e.currentTarget.open && loadSessions()}>
+    <summary class="dim">{sessions.length} session log{sessions.length === 1 ? '' : 's'} on the pi
+      — every time the headband was worn, kept raw</summary>
+    {#each sessions as r}
+      <div><a href={brainSessionUrl(r.name)} download>{r.name}</a>
+        <span class="dim">{(r.bytes / 1e6).toFixed(1)} MB</span></div>
+    {/each}
+  </details>
 </div>
 
 {#if running}
@@ -431,13 +496,14 @@
   <h2>Tuning</h2>
   <div class="readout">
     {#if evidence === null}
-      <span class="dim">evidence starts once the baseline window is over</span>
+      <span class="dim">evidence starts once {absolute ? 'the brain signal is steady'
+        : 'the baseline window is over'}</span>
     {:else}
       <span class="big">{evidence.toFixed(2)}</span>
       {#if model === 'follow'}
         <span>evidence — lamps heading for {heading.toFixed(2)}</span>
       {:else}
-        <span>evidence — needs above {activeBias.toFixed(2)} to rise</span>
+        <span>evidence — needs above {calm.toFixed(2)} to rise</span>
       {/if}
       <span class:up={trend === 'rising'} class:down={trend !== 'rising'}>{trend}</span>
     {/if}
@@ -446,18 +512,14 @@
   <svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none">
     <line class="grid" x1="0" x2={CHART_W} y1={y(1)} y2={y(1)} />
     <line class="grid" x1="0" x2={CHART_W} y1={y(0.5)} y2={y(0.5)} />
-    {#if model === 'follow'}
-      <line class="bias" x1="0" x2={CHART_W} y1={y(full)} y2={y(full)} />
-    {:else}
-      <line class="bias" x1="0" x2={CHART_W} y1={y(activeBias)} y2={y(activeBias)} />
-    {/if}
+    <line class="calm" x1="0" x2={CHART_W} y1={y(calm)} y2={y(calm)} />
     <path class="ev" d={path(history, 'ev')} />
     <path class="st" d={path(history, 'settle')} />
   </svg>
   <div class="legend">
     <span><i class="k ev"></i>evidence</span>
     <span><i class="k st"></i>settle (lamp)</span>
-    <span><i class="k bias"></i>{model === 'follow' ? 'full brightness' : 'bias'}</span>
+    <span><i class="k calm"></i>calm point</span>
     <span class="dim">last {HISTORY_S / 60} min</span>
   </div>
 
@@ -476,12 +538,11 @@
       {/each}
     </div>
     <p class="hint">
-      0.50 is exactly how you were when you sat down. Green is calmer than that,
-      red is tenser. The lamps follow their average, weighted in the Signals
-      panel. {model === 'follow'
-        ? 'Set full brightness to where evidence sits once you have genuinely settled.'
-        : 'Set the bias just under where evidence sits once you have genuinely settled.'}
-      Watching this closely is itself enough to
+      0.50 is {absolute ? 'someone sitting quietly' : 'exactly how you were when you sat down'}.
+      Green is calmer than that, red is tenser. The lamps follow their average,
+      weighted in the Signals panel. Set the calm point to where evidence sits
+      for somebody just sitting there, and the range to how far relaxing for
+      real moves it. Watching this closely is itself enough to
       keep you tense, so glance rather than stare.
     </p>
   {/if}
@@ -491,25 +552,54 @@
 <div class="panel">
   <h2>Lamp curve</h2>
   <div class="presets">
+    <button class="reset" class:on={absolute} on:click={() => useReference('absolute')}>One scale for everybody</button>
+    <button class="reset" class:on={!absolute} on:click={() => useReference('arrival')}>Against their arrival</button>
+    <span class="dim">{absolute ? 'calm as such: relax and it brightens, from the first moment'
+      : 'calmer than in their first ' + anchor + ' s — switching learns that again'}</span>
+  </div>
+  <div class="presets">
     <button class="reset" class:on={model === 'follow'} on:click={() => useModel('follow')}>Follow calm</button>
     <button class="reset" class:on={model === 'build'} on:click={() => useModel('build')}>Build up</button>
   </div>
+  <label class="check"><input type="checkbox" bind:checked={simple} on:change={useSimple} />
+    Simple — two sliders set everything below</label>
+  {#if simple}
   <div class="sliders">
-    <span class="sname">Brightness at 0.50</span>
+    <span class="sname">Easy ↔ hard</span>
+    <input type="range" min="0" max="1" step="0.05" bind:value={ease} on:change={applySimple} />
+    <span class="sval">{ease.toFixed(2)}</span>
+    <span class="dim shint">how calm someone has to be before the lamps brighten — calm
+      point {calm.toFixed(2)}, brightness there {startLevel.toFixed(2)}</span>
+
+    <span class="sname">Gentle ↔ lively</span>
+    <input type="range" min="0" max="1" step="0.05" bind:value={lively} on:change={applySimple} />
+    <span class="sval">{lively.toFixed(2)}</span>
+    <span class="dim shint">how far and how fast the lamps answer —{model === 'follow'
+      ? ` full or a faint glow ${range.toFixed(2)} either side,` : ''} halfway up in
+      {(Math.LN2 / up).toFixed(0)} s, down in {(Math.LN2 / down).toFixed(0)} s</span>
+  </div>
+  {:else}
+  <div class="sliders">
+    <span class="sname">Calm point</span>
+    <input type="range" min="0.2" max="0.8" step="0.01" bind:value={calm}
+           on:change={() => tune({ calm })} />
+    <span class="sval">{calm.toFixed(2)}</span>
+    <span class="dim shint">the evidence that gives the middle colour — calmer is
+      brighter and whiter, tenser dimmer and redder</span>
+
+    <span class="sname">Brightness there</span>
     <input type="range" min="0" max="0.9" step="0.01" bind:value={startLevel}
            on:change={() => tune({ start: startLevel })} />
     <span class="sval">{startLevel.toFixed(2)}</span>
-    <span class="dim shint">{model === 'follow' ? 'exactly as calm as you arrived'
-      : 'where a session starts once the baseline is learned'} —
-      lamp {startLamp}/255{running ? ', moved there now to judge it' : ''}</span>
+    <span class="dim shint">lamp {startLamp}/255{running ? ', moved there now to judge it' : ''}</span>
 
     {#if model === 'follow'}
-      <span class="sname">Full brightness at</span>
-      <input type="range" min="0.55" max="1" step="0.01" bind:value={full}
-             on:change={() => tune({ full })} />
-      <span class="sval">{full.toFixed(2)}</span>
-      <span class="dim shint">evidence that lights the lamps fully — at
-        {(1 - full).toFixed(2)} they are down to the faint glow</span>
+      <span class="sname">Range</span>
+      <input type="range" min="0.05" max="0.5" step="0.01" bind:value={range}
+             on:change={() => tune({ range })} />
+      <span class="sval">{range.toFixed(2)}</span>
+      <span class="dim shint">full and white at evidence {Math.min(1, calm + range).toFixed(2)},
+        a faint red glow at {Math.max(0, calm - range).toFixed(2)}</span>
     {/if}
 
     <span class="sname">Increase factor</span>
@@ -526,14 +616,16 @@
     <span class="dim shint">{model === 'follow' ? 'getting tenser, halfway there every'
       : 'at full tension, halves every'} {(Math.LN2 / down).toFixed(1)} s</span>
   </div>
+  {/if}
   {#if model === 'follow'}
-    <p class="hint">The lamps sit at a brightness that matches how calm you are
-      right now, and glide there: a little calmer, a little brighter, however
-      long you hold it. These apply live.</p>
+    <p class="hint">The lamps sit at a brightness and colour that match how calm
+      you are right now, and glide there: a little calmer, a little brighter
+      and whiter, however long you hold it. The colour at the calm point is the
+      shimmer colour. These apply live.</p>
   {:else}
     <p class="hint">Both ways are fast at first and flatten out: toward full when
-      calmer than you arrived, toward dark when tenser. Hold calm long enough and
-      it always reaches full. These apply live.</p>
+      above the calm point, toward dark when below. Hold calm long enough and it
+      always reaches full. These apply live.</p>
   {/if}
 </div>
 
@@ -561,16 +653,15 @@
         : s.scores?.[sig.key] != null ? ` — now ${s.scores[sig.key].toFixed(2)}` : ''}</span>
     {/each}
   </div>
-  <p class="hint">Each signal is scored against how you arrived, 0.50 being exactly
-    that. The lamps follow their average, weighted here: the calmer, the
+  <p class="hint">Each signal is scored {absolute ? 'on one scale for everybody, 0.50 being someone sitting quietly'
+    : 'against how you arrived, 0.50 being exactly that'}. The lamps follow their average, weighted here: the calmer, the
     brighter. 0 leaves a signal out. These apply live and are kept on the pi.</p>
 </div>
 
 <fieldset class="panel" disabled={running}>
   <legend>Settings</legend>
-  <label>Baseline window <input type="number" bind:value={anchor} min="5" max="300" /> s</label>
-  <label>Bias <input type="number" bind:value={bias} min="0.3" max="0.9" step="0.05" />
-    <span class="dim">build up only: evidence needed to rise — lower is easier</span></label>
+  <label>Baseline window <input type="number" bind:value={anchor} min="5" max="300" /> s
+    <span class="dim">against their arrival only</span></label>
   <label>Brightness on a head <input type="number" bind:value={wornValue} min="0" max="254" />
     <span class="dim">the lamp at settle 0 — 13 is about 5%, off a head is dark</span></label>
   <label>Max brightness <input type="number" bind:value={maxValue} min="1" max="255" /></label>
@@ -642,12 +733,12 @@
   .chart .ev { stroke: #6b9bd1; }
   .chart .st { stroke: #d9a441; }
   .chart .grid { stroke: #2a2a2a; vector-effect: non-scaling-stroke; }
-  .chart .bias { stroke: #999; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+  .chart .calm { stroke: #999; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
   .legend { display: flex; gap: 1.2rem; flex-wrap: wrap; font-size: 0.8rem; color: #999; margin-top: 0.3rem; }
   .k { display: inline-block; width: 14px; height: 3px; margin-right: 0.35rem; vertical-align: middle; }
   .k.ev { background: #6b9bd1; }
   .k.st { background: #d9a441; }
-  .k.bias { background: repeating-linear-gradient(90deg, #999 0 4px, transparent 4px 7px); }
+  .k.calm { background: repeating-linear-gradient(90deg, #999 0 4px, transparent 4px 7px); }
   .scores {
     display: grid; grid-template-columns: auto 1fr 3rem; gap: 0.4rem 0.8rem;
     align-items: center; margin-top: 1rem; font-size: 0.9rem;

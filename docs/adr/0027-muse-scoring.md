@@ -1,6 +1,6 @@
 # 27. Muse scores against the visitor's own arrival
 
-- Status: Experimental, only on `feature/muse-headband`
+- Status: Superseded by [28](0028-muse-absolute-calm.md); scoring against arrival is still a setting
 - Date: 2026-10-15 (`ce9a6c7`), lamp curve 2026-10-16 (`a197442`)
 
 ## Context

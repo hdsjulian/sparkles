@@ -8,10 +8,10 @@ Reads `muse.py --json` on stdin and drives every lamp's brightness from the
 
 This is the deliberately dumb version for bringing the thing up on one or two
 lamps. It ignores position and distance entirely — one broadcast, every board
-renders the same brightness, so whatever is powered on lights up. Colour is
-left alone too: serial_bridge stamps the configured shimmer hue onto every
-aubio_shimmer frame, and since we only touch `value` that works in our favour
-and nothing in the running system needs changing.
+renders the same brightness, so whatever is powered on lights up. Colour
+rides along as `tone`, where the lamps stand against the calm point, -1..1:
+serial_bridge turns it into the configured shimmer colour at 0, red toward -1
+and white toward 1.
 
 The mapping is kept dumb on purpose: on a head the lamps shimmer at --min-value
 (about 5%) plus settle's share of the way to --max-value. The lamps are only
@@ -209,6 +209,7 @@ def main():
 
     period = 1.0 / args.fps
     value = 0.0
+    tone = -1.0             # red, as the faint glow of a visitor just arrived
     last = time.monotonic()
     next_at = last
     last_frame = None
@@ -233,10 +234,15 @@ def main():
             # out of the 10 Hz input so the lamps ramp instead of clicking.
             a = 1.0 - math.exp(-dt / args.smooth) if args.smooth > 0 else 1.0
             value += (_target(s) - value) * a
+            tone += (float(s.get("tone", -1.0)) - tone) * a
         else:
             value = 0.0             # the next visitor's lamps come up from dark
+            tone = -1.0
 
-        frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, value))))}
+        # serial_bridge turns tone into colour around the shimmer colour: red
+        # below the calm point, white above it
+        frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, value)))),
+                 "tone": round(max(-1.0, min(1.0, tone)), 2)}
         if holding and (frame != last_frame or now - last_sent > RESEND_AFTER):
             _send(frame)
             last_frame = frame
@@ -268,7 +274,8 @@ def main():
                     "battery": s.get("battery"),
                     # what settle is made of, so the page can show why it moves
                     "evidence": s.get("evidence"),
-                    "bias":    s.get("bias"),
+                    "calm_point": s.get("calm_point"),
+                    "tone":    frame["tone"],
                     "scores":  s.get("scores", {}),
                     # a guided test under way, and the last one's result
                     "recording": s.get("recording"),
@@ -304,7 +311,7 @@ def main():
                 if sc:
                     ev = s.get("evidence")
                     print("      evidence " + ("--" if ev is None else f"{ev:.2f}")
-                          + f" (need >{s.get('bias', 0.6):.2f})   "
+                          + f" (calm point {s.get('calm_point', 0.5):.2f})   "
                           + "  ".join(f"{k} {'--' if v is None else format(v, '.2f')}"
                                       for k, v in sc.items()),
                           file=sys.stderr, flush=True)

@@ -27,6 +27,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+# session logs from every test here, and from the muse.py runs they spawn,
+# stay out of the real folder
+os.environ["SPARKLES_SESSIONS"] = tempfile.mkdtemp()
+
 # both scripts parse argv at import
 sys.argv = ["muse.py", "--json", "--preset", "p21"]
 import muse  # noqa: E402
@@ -57,8 +61,13 @@ def decode():
 
 
 def settle():
-    print("settle scoring, building up")
-    muse.args.model = "build"
+    print("settle scoring against arrival, building up")
+    # what these were written for: the arrival baseline, a 0.6 bar to rise,
+    # and the Brain waves preset
+    saved_settings = (muse.args.reference, muse.args.calm, muse.args.range, muse.args.model)
+    saved_preset = dict(muse.WEIGHTS)
+    muse.args.reference, muse.args.calm, muse.args.model = "arrival", 0.6, "build"
+    muse.WEIGHTS.update(alpha=2, beta=2, theta=0, bpm=0.5, still=0.25, emg=0.25)
     import random
     rng = random.Random(0)
     n = lambda v, p: v * (1 + rng.uniform(-p, p))
@@ -142,8 +151,8 @@ def settle():
     check("getting tenser than you arrived dims the lamps", out["settle"] < 0.6 * level,
           f"{level:.2f} -> {out['settle']:.2f} in 10 s")
 
-    print("settle scoring, following calm")
-    muse.args.model = "follow"
+    print("settle scoring against arrival, following calm")
+    muse.args.model, muse.args.calm, muse.args.range = "follow", 0.5, 0.3
     s, t, _, level = anchored()
     levels = []
     for _ in range(18):
@@ -160,7 +169,7 @@ def settle():
     check("and a given calm holds a given brightness, however long",
           abs(levels[-1] - levels[5]) < 0.03, f"{levels[5]:.2f} then {levels[-1]:.2f}")
     held = run(arrival, 180)["settle"]
-    check("staying as you arrived holds the brightness at 0.50",
+    check("staying as you arrived holds the brightness at the calm point",
           abs(held - muse.args.start) < 0.06, f"{held:.2f}")
     check("concentrating dims them a little", run(gaming, 60)["settle"] < muse.args.start - 0.05)
     check("tensing up takes them toward the faint glow", run(tense, 60)["settle"] < 0.15)
@@ -176,6 +185,55 @@ def settle():
     t += muse.LINK_GRACE + 1
     out = s.update(t, 0.1, True, arrival())
     check("a long outage starts a new visitor", out["phase"] == "anchor", out["phase"])
+
+    muse.args.reference, muse.args.calm, muse.args.range, muse.args.model = saved_settings
+    muse.WEIGHTS.clear()
+    muse.WEIGHTS.update(saved_preset)
+
+
+def absolute():
+    print("settle scoring on one scale for everybody")
+    import random
+    rng = random.Random(1)
+    n = lambda v, p: v * (1 + rng.uniform(-p, p))
+    # someone sitting quietly at a desk, as muse.ABSOLUTE has them
+    seated = lambda: {"alpha": n(0.27, .1), "beta": n(0.15, .1), "theta": n(0.55, .1),
+                      "still": n(0.005, .15), "emg": n(2e4, .15), "bpm": n(66.0, .03)}
+    # eyes closed, slack jaw, slow heart: alpha's share up by two thirds
+    relaxed = lambda: {"alpha": n(0.45, .1), "beta": n(0.10, .1), "theta": n(0.45, .1),
+                       "still": n(0.0025, .15), "emg": n(1e4, .15), "bpm": n(60.0, .03)}
+    # jumping and shouting: a shaking accelerometer, a loud jaw, a racing heart
+    wild = lambda: {"alpha": n(0.15, .1), "beta": n(0.30, .1), "theta": n(0.55, .1),
+                    "still": n(0.08, .15), "emg": n(5e5, .15), "bpm": n(95.0, .03)}
+
+    def run(frames, secs, s=None, t=0.0):
+        s = s or muse.Settle()
+        out = None
+        for _ in range(max(1, int(secs / 0.1))):
+            t += 0.1
+            out = s.update(t, 0.1, True, frames())
+        return s, t, out
+
+    _, _, out = run(seated, 0.1)
+    check("nothing to learn first: the lamps follow from the first steady frame",
+          out["phase"] == "live", out["phase"])
+    _, _, out = run(seated, 120)
+    check("sitting quietly is the calm point", abs(out["evidence"] - muse.args.calm) < 0.06,
+          f"{out['evidence']:.2f}")
+    check("and holds the brightness there", abs(out["settle"] - muse.args.start) < 0.06,
+          f"{out['settle']:.2f}")
+    s, t, out = run(relaxed, 60)
+    check("a visitor who sits down calm lights the lamps", out["settle"] > 0.7,
+          f"{out['settle']:.2f}")
+    bright = out["settle"]
+    s, t, out = run(wild, 5, s, t)
+    check("jumping or shouting dims them within seconds", out["settle"] < 0.6 * bright,
+          f"{bright:.2f} -> {out['settle']:.2f} in 5 s")
+    s, t, out = run(wild, 25, s, t)
+    check("down to the faint glow", out["settle"] < 0.05, f"{out['settle']:.2f}")
+    check("the tone is -1 at the faint glow, 0 at the calm point, 1 at full",
+          muse._tone(0.0) == -1.0 and muse._tone(muse.args.start) == 0.0
+          and muse._tone(1.0) == 1.0, [muse._tone(v) for v in (0.0, muse.args.start, 1.0)])
 
 
 def adapters():
@@ -269,11 +327,12 @@ async def commands():
     print("live tuning")
     m = muse.Muse()
     m.settle.frozen, m.settle.level = True, 0.3
-    saved = (muse.args.start, muse.args.up, muse.args.down, muse.args.full, muse.args.model)
+    saved = (muse.args.start, muse.args.up, muse.args.down, muse.args.calm, muse.args.range,
+             muse.args.model, muse.args.reference)
     loop = asyncio.get_running_loop()
     stream = io.StringIO("set up 0.25\nset start 0.5\nset bogus 1\nset down x\nnonsense\n"
                          "set weight alpha 1.5\nset weight nonsense 2\n"
-                         "set full 0.9\nset model build\nset model nonsense\n")
+                         "set calm 0.55\nset range 0.2\nset model build\nset model nonsense\n")
     saved_weights = dict(muse.WEIGHTS)
     await loop.run_in_executor(None, muse._read_commands, loop, m, stream)
     await asyncio.sleep(0.05)
@@ -284,14 +343,39 @@ async def commands():
               m.settle.level == 0.5 and muse.args.start == 0.5, m.settle.level)
         check("a weight changes under a running session, unknown signals ignored",
               muse.WEIGHTS["alpha"] == 1.5 and "nonsense" not in muse.WEIGHTS, muse.WEIGHTS)
-        check("full and the lamp model change too, unknown models ignored",
-              muse.args.full == 0.9 and muse.args.model == "build",
-              (muse.args.full, muse.args.model))
+        check("the calm point, range and lamp model change too, unknown models ignored",
+              muse.args.calm == 0.55 and muse.args.range == 0.2 and muse.args.model == "build",
+              (muse.args.calm, muse.args.range, muse.args.model))
+        stream = io.StringIO("set reference arrival\nset reference nonsense\n")
+        await loop.run_in_executor(None, muse._read_commands, loop, m, stream)
+        await asyncio.sleep(0.05)
+        check("switching to their arrival learns the baseline afresh",
+              muse.args.reference == "arrival" and not m.settle.frozen and m.settle.t0 is None,
+              (muse.args.reference, m.settle.frozen))
+        m.settle.level = 0.4
+        m.tune("reference", "absolute")
+        check("and back on one scale the lamps glide on from where they are",
+              muse.args.reference == "absolute" and m.settle.frozen and m.settle.level == 0.4,
+              (muse.args.reference, m.settle.frozen, m.settle.level))
     finally:
         (muse.args.start, muse.args.up, muse.args.down,
-         muse.args.full, muse.args.model) = saved
+         muse.args.calm, muse.args.range, muse.args.model, muse.args.reference) = saved
         muse.WEIGHTS.clear()
         muse.WEIGHTS.update(saved_weights)
+
+
+def pruning():
+    print("session logs kept within bounds")
+    d = tempfile.mkdtemp()
+    for i, name in enumerate(("a.jsonl", "b.jsonl", "c.jsonl")):
+        path = os.path.join(d, name)
+        open(path, "w").write("x" * 1000)
+        os.utime(path, (1000 + i, 1000 + i))
+    muse._prune(d, 2500)
+    check("the oldest go first, until the rest fit", sorted(os.listdir(d)) == ["b.jsonl", "c.jsonl"],
+          sorted(os.listdir(d)))
+    muse._prune(os.path.join(d, "missing"), 1)
+    check("no folder yet is fine", True)
 
 
 def baselines():
@@ -850,7 +934,7 @@ def shutdown():
     saw(r_lines, "new session", 10)
     r.stdin.write("reset\n")
     r.stdin.flush()
-    check("reset on stdin learns the baseline again", saw(r_lines, "baseline reset by hand", 3))
+    check("reset on stdin starts the score over", saw(r_lines, "reset by hand", 3))
     end = time.time() + 3
     while time.time() < end and sum("new session" in l for l in r_lines) < 2:
         time.sleep(0.05)
@@ -917,8 +1001,8 @@ def bridge_reconnect():
 
 async def recording():
     print("guided test recording")
-    saved = (muse.RECORD_DIR, muse.STEADY_FOR, muse.args.anchor)
-    muse.RECORD_DIR = tempfile.mkdtemp()
+    saved = (muse.RECORD_DIR, muse.SESSION_DIR, muse.STEADY_FOR, muse.args.anchor)
+    muse.RECORD_DIR, muse.SESSION_DIR = tempfile.mkdtemp(), tempfile.mkdtemp()
     muse.STEADY_FOR, muse.args.anchor = 0.5, 1.0
     try:
         FakeClient.behaviour = {"preset_delay": 0.05, "s_delay": 0.05, "stream_for": 8.0}
@@ -940,6 +1024,23 @@ async def recording():
         check("with the condition marked", any(r["type"] == "mark" and r["stage"] == "condition"
                                                for r in lines))
 
+        # the same stream, worn, was logged as a session without anyone asking
+        m.tune("calm", 0.55)
+        m.end_session("stopped")
+        logs = [n for n in os.listdir(muse.SESSION_DIR) if n.endswith("_session.jsonl")]
+        check("every time the headband is worn it is logged", len(logs) == 1, logs)
+        lines = [json.loads(l) for l in open(os.path.join(muse.SESSION_DIR, logs[0]))]
+        kinds = {r["type"] for r in lines}
+        check("raw, with every frame, a summary and the settings it ran with",
+              {"meta", "eeg", "acc", "frame", "summary"} <= kinds
+              and "calm" in lines[0]["settings"], sorted(kinds))
+        check("a setting changed on the way is marked where it happened",
+              any(r["type"] == "set" and r.get("calm") == 0.55 for r in lines))
+        frame = next(r for r in lines if r["type"] == "frame")
+        check("frames carry the body's raw values for scoring again",
+              "still" in frame and "emg" in frame, sorted(frame))
+        muse.args.calm = 0.5
+
         stream = io.StringIO("record desk 60\nrecord ../etc 60\nrecord stop\n")
         calls = []
         fake = __import__("types").SimpleNamespace(
@@ -951,7 +1052,7 @@ async def recording():
         check("tests start and stop from stdin, odd labels refused",
               calls == [("record", "desk", 60.0), ("stop",)], calls)
     finally:
-        muse.RECORD_DIR, muse.STEADY_FOR, muse.args.anchor = saved
+        muse.RECORD_DIR, muse.SESSION_DIR, muse.STEADY_FOR, muse.args.anchor = saved
 
 
 def bridge_holds():
@@ -1026,15 +1127,38 @@ def music_gate():
     check("and they are back once it comes off", any('"note": 62' in s for s in sent), sent)
     check("the bridge's hello never reaches the master", not any("hello" in s for s in sent), sent)
 
+    # the headband's colour: the shimmer colour at the calm point, red below
+    # it and white above; the microphone's keeps its own rule
+    sent.clear()
+    muse_c, aubio = client(b'{"hello": "muse"}\n'), client()
+    for tone in (-1.0, 0.0, 1.0):
+        say(muse_c, {"cmd": "aubio_shimmer", "value": 100, "tone": tone})
+    say(aubio, {"cmd": "aubio_shimmer", "value": 100, "scale": 0.0})
+    muse_c.close()
+    aubio.close()
+    frames = [json.loads(s) for s in sent]
+    base = b.colors["shimmer"]["hue"] * 255 // 360
+    sat = b.colors["shimmer"]["saturation"]
+    check("below the calm point the lamps go red", (frames[0]["hue"], frames[0]["saturation"]) == (0, sat),
+          frames[0])
+    check("at it they take the shimmer colour", (frames[1]["hue"], frames[1]["saturation"]) == (base, sat),
+          frames[1])
+    check("above it they go white", frames[2]["saturation"] == 0, frames[2])
+    check("the microphone's shimmer is coloured as before",
+          (frames[3]["hue"], frames[3]["saturation"]) == (base, sat), frames[3])
+    check("tone never reaches the master", not any("tone" in f for f in frames), frames)
+
 
 if __name__ == "__main__":
     decode()
     settle()
+    absolute()
     adapters()
     life()
     contact()
     steady()
     asyncio.run(commands())
+    pruning()
     baselines()
     print("ble lifecycle")
     asyncio.run(lifecycle())

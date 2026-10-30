@@ -60,4 +60,5 @@ To add one: copy [template.md](template.md), take the next free number, add it t
 | # | Decision | Status |
 |---|---|---|
 | 26 | [Muse headband over BLE into the music path](0026-muse-over-ble.md) | Experimental |
-| 27 | [Muse scores against the visitor's own arrival](0027-muse-scoring.md) | Experimental |
+| 27 | [Muse scores against the visitor's own arrival](0027-muse-scoring.md) | Superseded by 28 |
+| 28 | [Muse scores calm on one scale for everybody](0028-muse-absolute-calm.md) | Experimental |
