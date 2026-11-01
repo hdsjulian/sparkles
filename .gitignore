@@ -13,3 +13,9 @@ __pycache__/
 # pi's live credentials, set aside by update.sh across a pull
 auth_config.local.yaml
 auth_config.local.yaml.applied
+
+# the web ui is built on the mac and shipped (push_to_pi.sh)
+sparkles-ui/build/
+sparkles-ui/.svelte-kit/
+sparkles-ui/node_modules/
+sparkles-ui/package-lock.json

@@ -2,7 +2,7 @@
 # Create required directories
 set -e
 
-echo "=== [3/5] Creating Folders ==="
+echo "=== [3/6] Creating Folders ==="
 
 BASE=/home/julian/sparkles
 

@@ -109,8 +109,10 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
+# Enabled, not started: a fresh Zero is set up over a phone hotspot or other
+# wifi with internet for apt and pip, and opening the Sparkles hotspot now would
+# cut the very connection running this. It takes over at the next boot.
 systemctl enable sparkles-wifi
-systemctl start sparkles-wifi
 
 # Ensure avahi is running so sparkles.local resolves on both WiFi and AP
 systemctl enable avahi-daemon

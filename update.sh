@@ -1,7 +1,8 @@
 #!/bin/bash
 # Pull latest code and restart all Sparkles services.
 # Run on the Pi as julian (NOT sudo): bash ~/sparkles/update.sh
-# git/npm stay julian-owned; only the service restart uses sudo.
+# git stays julian-owned; only the service restart uses sudo. The web ui is not
+# built here: push_to_pi.sh builds it on the mac and ships it.
 
 set -e
 
@@ -31,7 +32,8 @@ if [ -f "$AUTH" ] && ! git -C "$REPO" diff --quiet -- sparkles-api/auth_config.y
 fi
 
 echo "=== Pulling $BRANCH ==="
-if [ "$ONLINE" = "1" ]; then
+# a branch that only lives on the mac and here has nothing to pull from GitHub
+if [ "$ONLINE" = "1" ] && git -C "$REPO" rev-parse --abbrev-ref '@{upstream}' &>/dev/null; then
     git -C "$REPO" pull
 elif [ -f "$BUNDLE" ]; then
     echo "No internet — pulling from bundle $BUNDLE (push_to_pi.sh)"
@@ -62,22 +64,14 @@ PY
     mv "$AUTH_BACKUP" "$AUTH_BACKUP.applied"
 fi
 
-echo "=== Rebuilding frontend ==="
-cd "$REPO/sparkles-ui"
-# npm install needs the network; skip it offline (node_modules is already present)
-if [ "$ONLINE" = "1" ]; then
-    /usr/bin/npm install --legacy-peer-deps --silent
+if [ ! -f "$REPO/sparkles-ui/build/index.html" ]; then
+    echo "note: no web ui yet — push_to_pi.sh builds it on the mac and brings it"
 fi
-/usr/bin/npm run build
 
 echo "=== Restarting services ==="
 # hardcoded on purpose: local installation, update must run unattended
 # -p '': sudo -S still printed its prompt, which then looked like it was waiting
 echo raspi | sudo -S -p '' systemctl restart sparkles aubio keyboard_midi
-
-echo "=== Restarting kiosk browser ==="
-# the autostart loop relaunches chromium with the fresh build
-pkill -f chromium 2>/dev/null || true
 
 echo "=== Done ==="
 for svc in sparkles aubio keyboard_midi; do

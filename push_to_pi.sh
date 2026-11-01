@@ -8,19 +8,36 @@
 # one by one and never more than five away at once. Ctrl-C during that stops
 # the asking; boards already away finish on their own.
 #
-# Use this field-side when the Pi has no internet. When the Pi IS online, just
-# run `bash ~/sparkles/update.sh` on it directly.
+# The web ui is built here and shipped along: a Pi Zero 2 W has neither the
+# memory nor a Node for it.
 #
-# usage: bash push_to_pi.sh [--firmware] [pi-host]
+# --setup installs a fresh Raspberry Pi OS Lite from scratch: clones the code
+# from the bundle and runs setup.sh, which needs internet on the Pi for apt and
+# pip (a phone hotspot will do). --restore DIR brings back settings saved from
+# an old Pi, as in ~/pi-rescue: brain, MIDI, colours, schedule, speaker, air,
+# the login key and the guided test recordings.
+#
+# usage: bash push_to_pi.sh [--setup] [--restore DIR] [--firmware] [pi-host]
 #   pi-host defaults to julian@sparkles.local (or $PI_HOST); on the Sparkles
 #   hotspot use julian@10.42.0.1
 
 set -e
 
 FIRMWARE=0
-if [ "$1" = "--firmware" ]; then
-    FIRMWARE=1
-    shift
+SETUP=0
+RESTORE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --firmware) FIRMWARE=1; shift ;;
+        --setup)    SETUP=1; shift ;;
+        --restore)  RESTORE="${2%/}"; shift 2 ;;
+        -*)         echo "unknown option $1"; exit 1 ;;
+        *)          break ;;
+    esac
+done
+if [ -n "$RESTORE" ] && [ ! -d "$RESTORE" ]; then
+    echo "FAILED: no folder $RESTORE to restore from"
+    exit 1
 fi
 
 PI="${1:-${PI_HOST:-julian@sparkles.local}}"
@@ -63,6 +80,8 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
 BUNDLE=/tmp/sparkles-update.bundle
 FW=/tmp/sparkles-firmware
+UI_TAR=/tmp/sparkles-ui-build.tgz
+RESTORE_TAR=/tmp/sparkles-restore.tgz
 
 if [ "$FIRMWARE" = "1" ]; then
     if [ -n "$(git -C "$REPO" status --porcelain -- src lib platformio.ini)" ]; then
@@ -78,11 +97,53 @@ if [ "$FIRMWARE" = "1" ]; then
     cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin "$FW/master/"
 fi
 
+echo "=== Building the web ui ==="
+UI="$REPO/sparkles-ui"
+# an old node earlier on the PATH (node@14, its icu long gone) hid a working one
+if ! (node -v) >/dev/null 2>&1; then
+    for d in /opt/homebrew/bin /usr/local/bin; do
+        if "$d/node" -v >/dev/null 2>&1; then PATH="$d:$PATH"; break; fi
+    done
+fi
+if ! (node -v) >/dev/null 2>&1; then
+    echo "FAILED: no working node on this mac, brew install node"
+    exit 1
+fi
+if [ -n "$(git -C "$REPO" status --porcelain -- sparkles-ui)" ]; then
+    echo "note: sparkles-ui has uncommitted changes. They go into the website, but"
+    echo "      the Pi's own code only gets what is committed."
+fi
+if [ ! -d "$UI/node_modules" ] || [ "$UI/package.json" -nt "$UI/node_modules/.package-lock.json" ]; then
+    (cd "$UI" && npm install --legacy-peer-deps --silent)
+fi
+if ! (cd "$UI" && npm run build) > /tmp/sparkles-ui-build.log 2>&1; then
+    tail -20 /tmp/sparkles-ui-build.log
+    echo "FAILED: the web ui did not build"
+    exit 1
+fi
+# no mac metadata: the Pi's tar would complain about every file
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$UI_TAR" -C "$UI" build
+
+if [ -n "$RESTORE" ]; then
+    # the logins stay as git has them: the users file was not among what was saved
+    KEEP=()
+    for f in brain.json midi_params.json colors.json schedule.json speaker.json air.json \
+             .secret_key recordings; do
+        [ -e "$RESTORE/$f" ] && KEEP+=("$f")
+    done
+    echo "=== Restoring from $RESTORE: ${KEEP[*]} ==="
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$RESTORE_TAR" -C "$RESTORE" "${KEEP[@]}"
+fi
+
 echo "=== Bundling $BRANCH ==="
 git -C "$REPO" bundle create "$BUNDLE" "$BRANCH"
 
-echo "=== Copying bundle to $PI ==="
+echo "=== Copying bundle and web ui to $PI ==="
 "${SCP[@]}" "$BUNDLE" "$PI:/tmp/sparkles-update.bundle" || explain $?
+"${SCP[@]}" "$UI_TAR" "$PI:$UI_TAR" || explain $?
+if [ -n "$RESTORE" ]; then
+    "${SCP[@]}" "$RESTORE_TAR" "$PI:$RESTORE_TAR" || explain $?
+fi
 if [ "$FIRMWARE" = "1" ]; then
     "${SCP[@]}" -r "$FW" "$PI:/tmp/" || explain $?
 fi
@@ -111,7 +172,7 @@ if [ "$FIRMWARE" = "1" ]; then
     FLASH="cp $FW/client.bin sparkles-api/firmware.bin && \
       echo '$PI_PASS' | sudo -S -p '' systemctl stop sparkles && \
       flashed=0 && \
-      if (cd $FW/master && /home/julian/myenv/bin/python3 ~/.platformio/packages/tool-esptoolpy/esptool.py \
+      if (cd $FW/master && /home/julian/myenv/bin/python3 -m esptool \
             --chip esp32s3 --port /dev/sparkles --baud 921600 --before default_reset --after hard_reset \
             write_flash -z --flash_mode dio --flash_freq 80m --flash_size detect \
             0x0000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin) && \
@@ -124,6 +185,35 @@ fi
 # itself to the offline-capable version before we run it (bootstrap: the Pi's
 # on-disk update.sh may predate the offline logic). Then run it; its own bundle
 # pull is a harmless already-up-to-date no-op. -t streams sudo/npm output back.
+# the web ui swapped in whole, so a page is never served half old, half new
+UNPACK="rm -rf sparkles-ui/build.new && mkdir -p sparkles-ui/build.new && \
+  tar -xzf $UI_TAR -C sparkles-ui/build.new --strip-components=1 && \
+  rm -rf sparkles-ui/build && mv sparkles-ui/build.new sparkles-ui/build && "
+RESTORED=""
+if [ -n "$RESTORE" ]; then
+    RESTORED="tar -xzf $RESTORE_TAR -C sparkles-api && echo 'settings restored' && "
+fi
+
+if [ "$SETUP" = "1" ]; then
+    # A fresh Pi has no code yet: cloned from the bundle, with GitHub as origin
+    # for later, and no upstream, so update.sh takes the bundle rather than
+    # pulling a branch GitHub may not have. setup.sh needs internet on the Pi.
+    ORIGIN_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+    echo "=== Installing on $PI: clone, web ui, setup.sh (apt and pip, a while on a Zero) ==="
+    "${SSH[@]}" -t "$PI" "set -e; \
+      if [ ! -d ~/sparkles/.git ]; then \
+        git clone -q -b '$BRANCH' /tmp/sparkles-update.bundle ~/sparkles && \
+        { git -C ~/sparkles branch --unset-upstream 2>/dev/null || true; } && \
+        { [ -z '$ORIGIN_URL' ] || git -C ~/sparkles remote set-url origin '$ORIGIN_URL'; }; \
+      else \
+        git -C ~/sparkles pull -q /tmp/sparkles-update.bundle '$BRANCH'; \
+      fi && \
+      cd ~/sparkles && $UNPACK sudo bash ~/sparkles/setup.sh && $RESTORED bash ~/sparkles/update.sh" || explain $?
+    echo "=== Done. Reboot the Pi when ready (ssh $PI sudo reboot): graphics memory and the"
+    echo "    wifi fallback take effect then. Without WLIAN in range it opens Sparkles (10.42.0.1)"
+    exit 0
+fi
+
 echo "=== Pulling bundle + running update.sh on $PI ==="
 # auth_config.yaml is rewritten by auth.py at startup, so the pi's copy is always
 # dirty and this pull would abort on it. Set it aside first; update.sh (the fresh
@@ -133,7 +223,7 @@ echo "=== Pulling bundle + running update.sh on $PI ==="
     cp sparkles-api/auth_config.yaml sparkles-api/auth_config.local.yaml && \
     git checkout -- sparkles-api/auth_config.yaml; \
   fi && \
-  git pull /tmp/sparkles-update.bundle '$BRANCH' && $FLASH bash ~/sparkles/update.sh$FLASHED" || explain $?
+  git pull /tmp/sparkles-update.bundle '$BRANCH' && $UNPACK $RESTORED $FLASH bash ~/sparkles/update.sh$FLASHED" || explain $?
 
 if [ "$FIRMWARE" != "1" ]; then
     echo "=== Done. Firmware untouched; push_to_pi.sh --firmware flashes the master and updates the boards"

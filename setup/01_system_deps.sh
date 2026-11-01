@@ -1,8 +1,11 @@
 #!/bin/bash
 # Install system-level dependencies
+# Pi Zero 2 W: headless, so no Chromium, X or Node. The web ui is built on the
+# mac and shipped by push_to_pi.sh. Whatever apt has prebuilt comes from apt:
+# compiling on a Zero takes ages and 512 MB.
 set -e
 
-echo "=== [1/5] System Dependencies ==="
+echo "=== [1/6] System Dependencies ==="
 
 sudo apt update
 sudo apt install -y \
@@ -11,32 +14,17 @@ sudo apt install -y \
     python3-dev \
     python3-aubio \
     python3-numpy \
+    python3-pyaudio \
+    python3-yaml \
     portaudio19-dev \
     libasound2-dev \
     librtmidi-dev \
     nginx \
-    chromium \
-    openbox \
-    xorg \
-    xinit \
-    unclutter-xfixes \
-    xprintidle \
-    i2c-tools \
     git \
     curl \
     ca-certificates \
-    gnupg \
     avahi-daemon \
     avahi-utils
-
-# Node.js 20 via NodeSource
-if ! command -v node &>/dev/null || [ "$(node -e 'process.stdout.write(process.version.slice(1).split(".")[0])')" -lt 20 ]; then
-    echo ">> Installing Node.js 20"
-    curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-    sudo apt install -y nodejs
-else
-    echo ">> Node.js $(node --version) already installed"
-fi
 
 # Fix locale — use system default if en_US not available
 if locale -a 2>/dev/null | grep -q "en_US.utf8"; then

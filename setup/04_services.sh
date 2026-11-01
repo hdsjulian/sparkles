@@ -2,7 +2,7 @@
 # Install and enable systemd services
 set -e
 
-echo "=== [4/5] Installing Services ==="
+echo "=== [4/6] Installing Services ==="
 
 REPO=/home/julian/sparkles
 SERVICES_DIR="$REPO/setup/services"

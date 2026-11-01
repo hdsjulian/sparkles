@@ -2,7 +2,6 @@ import sys
 import aubio
 from aubio import pitch
 import queue
-import music21
 import pyaudio
 import numpy as np
 import struct
