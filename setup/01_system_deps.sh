@@ -2,7 +2,8 @@
 # Install system-level dependencies
 # Pi Zero 2 W: headless, so no Chromium, X or Node. The web ui is built on the
 # mac and shipped by push_to_pi.sh. Whatever apt has prebuilt comes from apt:
-# compiling on a Zero takes ages and 512 MB.
+# compiling on a Zero takes ages and 512 MB. python-rtmidi has no pip wheel for
+# the Pi's Python 3.13, so apt's satisfies the requirement in the venv.
 set -e
 
 echo "=== [1/6] System Dependencies ==="
@@ -15,6 +16,7 @@ sudo apt install -y \
     python3-aubio \
     python3-numpy \
     python3-pyaudio \
+    python3-rtmidi \
     python3-yaml \
     portaudio19-dev \
     libasound2-dev \
