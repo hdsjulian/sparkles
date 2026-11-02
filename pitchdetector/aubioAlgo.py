@@ -233,6 +233,20 @@ AUTO_MIN_CEIL  = -25.0
 # is meaningless for the other.
 auto_levels = {'min': None, 'max': None}
 
+# Some interfaces deliver a constant offset on top of the sound: the M22 on the
+# Zero's USB drifted to one worth -42 dB a minute after the room was measured,
+# which counts as level and held the gate open, a shimmer out of silence. It is
+# followed slowly, ~0.3 s, so the lowest note still passes, and taken off before
+# anything is measured.
+dc_offset = None
+
+
+def remove_dc(block):
+    global dc_offset
+    m = float(block.mean())
+    dc_offset = m if dc_offset is None else dc_offset + 0.02 * (m - dc_offset)
+    return block - np.float32(dc_offset)
+
 
 def calibrate_levels(stream):
     """Listen to an empty room for a moment and put the gate just above it.
@@ -261,6 +275,7 @@ def calibrate_levels(stream):
         block = np.frombuffer(data, dtype=aubio.float_type)
         if input_channels > 1:
             block = block[0::input_channels]
+        block = remove_dc(block)
         rms = np.sqrt(np.mean(block ** 2))
         floor_samples.append(20 * np.log10(rms) if rms > 0 else -96.0)
     if not floor_samples:
@@ -541,7 +556,8 @@ def get_current_note():
             work_t0   = time.perf_counter()
             samples   = np.frombuffer(data, dtype=aubio.float_type)
             if input_channels > 1:
-                samples = samples[0::input_channels].copy()  # channel 1, contiguous for aubio
+                samples = samples[0::input_channels]
+            samples   = remove_dc(samples)                    # a new array, contiguous for aubio
             pitch_val = pitch_o(samples)[0]
             rms       = np.sqrt(np.mean(samples ** 2))
             db        = 20 * np.log10(rms) if rms > 0 else -96.0
