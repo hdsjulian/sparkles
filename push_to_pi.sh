@@ -99,13 +99,14 @@ fi
 
 echo "=== Building the web ui ==="
 UI="$REPO/sparkles-ui"
-# an old node earlier on the PATH (node@14, its icu long gone) hid a working one
-if ! (node -v) >/dev/null 2>&1; then
+# an old node earlier on the PATH (node@14, its icu long gone) hid a working one.
+# The braces keep bash's own "Abort trap" about the crash out of the output.
+if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
     for d in /opt/homebrew/bin /usr/local/bin; do
-        if "$d/node" -v >/dev/null 2>&1; then PATH="$d:$PATH"; break; fi
+        if { "$d/node" -v >/dev/null 2>&1; } 2>/dev/null; then PATH="$d:$PATH"; break; fi
     done
 fi
-if ! (node -v) >/dev/null 2>&1; then
+if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
     echo "FAILED: no working node on this mac, brew install node"
     exit 1
 fi
@@ -198,9 +199,11 @@ if [ "$SETUP" = "1" ]; then
     # A fresh Pi has no code yet: cloned from the bundle, with GitHub as origin
     # for later, and no upstream, so update.sh takes the bundle rather than
     # pulling a branch GitHub may not have. setup.sh needs internet on the Pi.
+    # Raspberry Pi OS Lite comes without git, and the clone is before setup.sh.
     ORIGIN_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
     echo "=== Installing on $PI: clone, web ui, setup.sh (apt and pip, a while on a Zero) ==="
     "${SSH[@]}" -t "$PI" "set -e; \
+      command -v git >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq git; }; \
       if [ ! -d ~/sparkles/.git ]; then \
         git clone -q -b '$BRANCH' /tmp/sparkles-update.bundle ~/sparkles && \
         { git -C ~/sparkles branch --unset-upstream 2>/dev/null || true; } && \
