@@ -4,6 +4,7 @@
   import LatencyTest from '$lib/components/LatencyTest.svelte';
   import DistanceResults from '$lib/components/DistanceResults.svelte';
   import DistanceWave from '$lib/components/DistanceWave.svelte';
+  import DistanceView from '$lib/components/DistanceView.svelte';
   import {
     commandStartCalibration,
     commandCancelCalibration,
@@ -523,6 +524,7 @@
     {/if}
 
     <DistanceWave running={distState === 'running'} />
+    <DistanceView running={distState === 'running'} />
     <DistanceResults running={distState === 'running'} />
   </div>
 

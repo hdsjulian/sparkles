@@ -202,6 +202,9 @@ public:
     void sendReach(int value);
     void stopWave();
     bool isWaveRunning();
+    void showDistanceView(int mode, float lo, float hi, int bands, int palette, float radius,
+                          int brightness, int seconds, bool unmeasured, bool fresh);
+    bool isViewActive();
     void startLatencyBurst(int boardId);
     int acquireTxSlot(const uint8_t *mac);
     void releaseTxSlot(int slot);

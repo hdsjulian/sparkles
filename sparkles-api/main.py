@@ -1247,6 +1247,28 @@ async def set_distance(boardId: int = Query(..., ge=0, lt=_MAX_BOARDS), distance
     return _ok(f"Lamp {boardId}: {distance:.2f} m")
 
 
+@app.get("/distanceView")
+async def distance_view(
+    mode: str = Query(..., pattern="^(bands|radius|off)$"),
+    lo: float = Query(default=0, ge=0, le=500),
+    hi: float = Query(default=0, ge=0, le=500),
+    bands: int = Query(default=6, ge=1, le=24),
+    palette: str = Query(default="rainbow", pattern="^(rainbow|alternate)$"),
+    radius: float = Query(default=0, ge=0, le=500),
+    brightness: int = Query(default=120, ge=1, le=255),
+    seconds: int = Query(default=300, ge=10, le=3600),
+    unmeasured: bool = Query(default=True),
+    fresh: bool = Query(default=True),
+):
+    """Every board a colour by its distance, to check the calibration by eye:
+    bands of [lo, hi), or the boards within a radius lit. Each board stays lit
+    `seconds` and goes dark by itself; `fresh` false sends only what changed."""
+    _send({"cmd": "distance_view", "mode": mode, "lo": lo, "hi": hi, "bands": bands,
+           "palette": 1 if palette == "alternate" else 0, "radius": radius,
+           "brightness": brightness, "seconds": seconds, "unmeasured": unmeasured, "fresh": fresh})
+    return _ok()
+
+
 @app.get("/commandDistanceWave")
 async def command_distance_wave(
     speed: float = Query(default=1.0, gt=0, le=20, description="m/s"),

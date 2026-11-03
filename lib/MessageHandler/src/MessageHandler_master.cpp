@@ -1704,6 +1704,98 @@ bool MessageHandler::isWaveRunning() {
     return waveHandle != NULL;
 }
 
+// Distance views, to check the calibration by eye: every board a colour by its
+// distance. Each gets one long blink, which goes dark by itself; a new view only
+// sends to the boards whose colour changed, so the radius slider keeps up.
+struct ViewColour {
+    uint8_t hue, sat, bri;   // bri 0: dark
+    bool operator==(const ViewColour& o) const { return hue == o.hue && sat == o.sat && bri == o.bri; }
+};
+static ViewColour viewWant[NUM_DEVICES], viewShown[NUM_DEVICES];
+static int viewSeconds = 300;
+static volatile bool viewActive = false;
+static TaskHandle_t viewHandle = NULL;
+// the alternating palette: red, green, blue, yellow, neighbours far apart
+static const uint8_t VIEW_ALTERNATE[] = {0, 96, 160, 64};
+
+static void runView(void* p) {
+    MessageHandler* handler = (MessageHandler*)p;
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        // a view changed while this ran wakes it again, and only what still differs goes
+        for (int i = 0; i < NUM_DEVICES; i++) {
+            const ViewColour c = viewWant[i];
+            if (c == viewShown[i]) continue;
+            message_animation a{};
+            if (c.bri == 0) {
+                a.animationType = OFF;
+            } else {
+                a.animationType = BLINK;
+                a.animationParams.blink.hue         = c.hue;
+                a.animationParams.blink.saturation  = c.sat;
+                a.animationParams.blink.brightness  = c.bri;
+                a.animationParams.blink.duration    = viewSeconds * 1000;
+                a.animationParams.blink.repetitions = 1;
+                a.animationParams.blink.startTime   = esp_timer_get_time() + 100000ULL;
+            }
+            sendToBoard(handler, a, i);
+            viewShown[i] = c;
+        }
+    }
+}
+
+// mode 0 off, 1 bands: [lo, hi) in `bands` bands, palette 0 rainbow (in order,
+// red out to pink) or 1 alternating; boards without a distance dim white when
+// `unmeasured`. 2 radius: the boards within `radius` white. `fresh` sends every
+// board again, a slider step only the ones that changed.
+void MessageHandler::showDistanceView(int mode, float lo, float hi, int bands, int palette, float radius,
+                                      int brightness, int seconds, bool unmeasured, bool fresh) {
+    if (mode == 0) {
+        viewActive = false;
+        stopAllAnimations();   // OFF to all, so nothing is left to send
+        for (int i = 0; i < NUM_DEVICES; i++) viewWant[i] = viewShown[i] = ViewColour{0, 0, 0};
+        return;
+    }
+    if (!viewActive) {
+        setAnimationLoopEnabled(false);
+        stopAllAnimations();
+        for (int i = 0; i < NUM_DEVICES; i++) viewShown[i] = ViewColour{0, 0, 0};
+        viewActive = true;
+    }
+    if (bands < 1) bands = 1;
+    const uint8_t bri = (uint8_t)constrain(brightness, 1, 255);
+    viewSeconds = constrain(seconds, 10, 3600);
+    for (int i = 0; i < NUM_DEVICES; i++) {
+        ViewColour c{0, 0, 0};
+        const float d = addressList[i].distanceFromCenter;
+        if (memcmp(addressList[i].address, emptyAddress, 6) == 0) {
+            // no board
+        } else if (d <= 0.0f) {
+            if (mode == 1 && unmeasured) c = ViewColour{0, 0, (uint8_t)max(1, bri / 3)};
+        } else if (mode == 1) {
+            if (d >= lo && d < hi && hi > lo) {
+                int k = (int)((d - lo) / ((hi - lo) / bands));
+                if (k >= bands) k = bands - 1;
+                const uint8_t hue = palette == 1 ? VIEW_ALTERNATE[k % 4]
+                                                 : (uint8_t)(bands > 1 ? k * 224 / (bands - 1) : 0);
+                c = ViewColour{hue, 255, bri};
+            }
+        } else if (d <= radius) {
+            c = ViewColour{0, 0, bri};
+        }
+        viewWant[i] = c;
+        if (fresh) viewShown[i] = ViewColour{1, 1, 1};   // nothing it could be: sent again
+    }
+    if (viewHandle == NULL) {
+        xTaskCreatePinnedToCore(runView, "distanceView", 4096, this, 2, &viewHandle, 0);
+    }
+    xTaskNotifyGive(viewHandle);
+}
+
+bool MessageHandler::isViewActive() {
+    return viewActive;
+}
+
 void MessageHandler::stopWave() {
     if (waveHandle == NULL) return;
     waveStop = true;
@@ -1822,6 +1914,7 @@ void MessageHandler::stopAllAnimations() {
     stopAnimationLoop();
     stopWave();
     stopDarkroomTask();
+    viewActive = false;
     ESP_LOGI("MSG", "Stopping all animations");
     // zero-initialised: the params ride along to every client, and garbage in
     // startTime made clients schedule the OFF absurdly far out and never darken

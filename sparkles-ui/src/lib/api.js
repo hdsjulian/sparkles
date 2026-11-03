@@ -276,6 +276,13 @@ export const setDistance = (boardId, distance) =>
     return body;
   });
 
+export const distanceView = (params) =>
+  fetch(`${BASE}/distanceView?${new URLSearchParams(params)}`).then(async r => {
+    const body = await r.json();
+    if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Not shown');
+    return body;
+  });
+
 export const distanceWave = (speed, duration) =>
   fetch(`${BASE}/commandDistanceWave?speed=${speed}&duration=${duration}`).then(async r => {
     const body = await r.json();

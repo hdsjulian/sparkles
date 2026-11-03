@@ -775,6 +775,13 @@ static void handleSerialCommand(const char* line) {
         }
         msgHandler.recalibrateDistances(ids, n);
     }
+    else if (strcmp(cmd, "distance_view") == 0) {
+        const char* mode = doc["mode"] | "off";
+        msgHandler.showDistanceView(strcmp(mode, "bands") == 0 ? 1 : strcmp(mode, "radius") == 0 ? 2 : 0,
+                                    doc["lo"] | 0.0f, doc["hi"] | 0.0f, doc["bands"] | 6, doc["palette"] | 0,
+                                    doc["radius"] | 0.0f, doc["brightness"] | 120, doc["seconds"] | 300,
+                                    doc["unmeasured"] | true, doc["fresh"] | true);
+    }
     else if (strcmp(cmd, "distance_wave") == 0) {
         float speed = doc["speed"] | 1.0f;
         if (speed < 0.05f) speed = 0.05f;
@@ -1398,7 +1405,8 @@ void loop()
         const bool waking = wakeNowTaskHandle != NULL && millis() < EMERGENCY_FIRST_START_MS;
         // with no list it would fall back to one broadcast that never counts as running
         const bool lamps = memcmp(msgHandler.getItemFromAddressList(0).address, MessageHandler::emptyAddress, 6) != 0;
-        if (emergencyOffDone && lamps && !msgHandler.isWaveRunning() && !asleep && !waking && !msgHandler.musicActive()) {
+        if (emergencyOffDone && lamps && !msgHandler.isWaveRunning() && !msgHandler.isViewActive() &&
+            !asleep && !waking && !msgHandler.musicActive()) {
             startEmergencyBreath();
         }
 #endif

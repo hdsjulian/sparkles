@@ -48,6 +48,7 @@ access:
     "GET /commandRecalibrateDistances":        [admin]
     "GET /distanceAccept":                     [admin]
     "GET /commandDistanceWave":                [admin]
+    "GET /distanceView":                       [admin]
     "GET /setDistance":                        [admin]
     "GET /latencyTest":                        [admin]
     "GET /latencyTestStop":                    [admin]

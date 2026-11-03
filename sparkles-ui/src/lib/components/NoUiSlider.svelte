@@ -35,6 +35,12 @@
       dispatch('change', Array.isArray(start) ? parsed : parsed[0]);
     });
 
+    // while it is dragged, for what follows the hand rather than the release
+    slider.on('slide', (values) => {
+      const parsed = values.map(v => parseFloat(v));
+      dispatch('slide', Array.isArray(start) ? parsed : parsed[0]);
+    });
+
     if (disabled) slider.disable();
   });
 
