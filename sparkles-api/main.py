@@ -382,7 +382,7 @@ async def send_log(body: LogMessage):
 # request) and MIDI (streamed continuously, never sent as a discrete command)
 _ANIMATION_CMDS = {
     "animate_toggle", "blink", "blink_all", "blink_battery_all",
-    "strobe_all", "bioluminescence", "breath", "candle_all", "hearth",
+    "strobe_all", "bioluminescence", "breath", "candle_all", "hearth", "drift",
 }
 
 
@@ -2062,6 +2062,34 @@ async def command_hearth(
            "fadeOutMs": fadeOutMs, "hue": hue, "hueVariance": hueVariance,
            "saturation": saturation, "brightness": brightness,
            "flarePercent": flarePercent, "boardId": boardId})
+    return _ok()
+
+
+@app.get("/getDrift")
+async def get_drift():
+    return bridge.drift
+
+
+@app.get("/setDrift")
+async def set_drift(
+    min: int = Query(default=None, ge=0, le=255),
+    max: int = Query(default=None, ge=0, le=255),
+    glowS: int = Query(default=None, ge=0, le=3600),
+    restS: int = Query(default=None, ge=0, le=3600),
+    palette: int = Query(default=None, ge=0, le=4),
+):
+    """The drift's settings, saved here and on the master. A drift on air takes
+    them over within a frame, without starting again."""
+    changed = {k: v for k, v in (("min", min), ("max", max), ("glowS", glowS),
+                                 ("restS", restS), ("palette", palette)) if v is not None}
+    bridge.set_drift(changed)   # pushed again on every connect
+    return bridge.drift
+
+
+@app.get("/commandDrift")
+async def command_drift():
+    """The drift, now, over whatever plays."""
+    _send({"cmd": "drift"})
     return _ok()
 
 

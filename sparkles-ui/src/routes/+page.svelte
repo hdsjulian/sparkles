@@ -268,7 +268,7 @@
       <button class="btn btn-primary" on:click={handleSyncFast}>⚡⟳ Sync Fast</button>
       <button class="btn btn-secondary" on:click={handleSyncAll}>⟳ Sync All (slow)</button>
       <button class="btn btn-ghost" on:click={handleBlinkAll}>⚡ Blink All</button>
-      <!-- Animate starts the idle loop; Stop also ends a breath, hearth or the like,
+      <!-- Animate starts the drift, the idle default; Stop also ends a breath, hearth or the like,
            which the master doesn't count as animating, so it is never greyed out -->
       <button class="btn btn-primary" on:click={handleAnimate} disabled={$animateStatus === 'true'}>▶ Animate</button>
       <button class="btn btn-ghost" on:click={handleAnimationOff}>■ Stop Animation</button>

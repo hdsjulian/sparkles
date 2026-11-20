@@ -97,6 +97,7 @@ void LedHandler::ledTask()
             case BREATH:             runBreath(); break;
             case BIOLUMINESCENCE:    runBioluminescence(); break;
             case HEARTH:             runHearth(); break;
+            case DRIFT:              runDrift(); break;
             case BACKGROUND_SHIMMER: runBackgroundShimmer(); break;
             case MIDI:               runMidi(); break;
             default:                 break; // OFF and anything unknown: dark
@@ -540,6 +541,159 @@ void LedHandler::runBackgroundShimmer() {
 }
 
 
+
+// The drift's palettes, three stops of FastLED hue and saturation each, from
+// where a lamp sits when dim to where it goes when bright
+struct DriftStop { uint8_t hue, sat; };
+static const DriftStop driftPalettes[DRIFT_PALETTES][3] = {
+    {{21, 255}, {14, 128}, {7, 0}},       // ember: the shimmer's own, red to white
+    {{200, 220}, {240, 170}, {20, 90}},   // dusk: violet, rose, peach
+    {{160, 255}, {172, 150}, {150, 35}},  // moonlight: deep blue to cool white
+    {{128, 255}, {112, 170}, {96, 60}},   // sea glass: aqua to pale mint
+    {{96, 255}, {130, 230}, {190, 210}},  // aurora: green, teal, violet
+};
+
+static CRGB driftColour(uint8_t palette, float along, float value) {
+    const DriftStop* s = driftPalettes[palette < DRIFT_PALETTES ? palette : 0];
+    along = constrain(along, 0.0f, 1.0f) * 2.0f;
+    int i = along >= 1.0f ? 1 : 0;
+    float t = along - i;
+    int dh = (int)s[i + 1].hue - (int)s[i].hue;
+    if (dh > 128) dh -= 256;        // the short way round the wheel
+    else if (dh < -128) dh += 256;
+    uint8_t hue = (uint8_t)((int)s[i].hue + (int)lroundf(dh * t));
+    uint8_t sat = (uint8_t)lroundf(s[i].sat + ((int)s[i + 1].sat - (int)s[i].sat) * t);
+    return CHSV(hue, sat, (uint8_t)constrain(value, 0.0f, 255.0f));
+}
+
+static int gcdInt(int a, int b) {
+    while (b != 0) { int t = a % b; a = b; b = t; }
+    return a;
+}
+
+// The idle default, the shimmer with nobody singing. Brightness wanders between
+// min and max and the colour along the palette, each towards a new random point
+// over several seconds, eased so it never visibly turns round, with the
+// shimmer's flicker on top. The rests take turns: one slot per lamp, laid out
+// evenly over a cycle in a shuffled order, each lamp resting at the start of its
+// own, and the cycle stretched until no more than a quarter of the slots start
+// within one rest. So with a quarter cap a lamp glows at least three rests long.
+void LedHandler::runDrift() {
+    const uint32_t frameMs = 1000 / FPS;
+    const uint32_t FADE_MS = 3000;   // into and out of a rest, the start, a new palette
+    const int64_t SLACK_MS = 1000;   // how far the lamps' clocks may disagree
+    auto randFloat = []() { return (float)(esp_random() & 0xFFFF) / 65535.0f; };
+
+    animation_drift p = getAnimation().animationParams.drift;
+
+    struct Wander { float from, to; uint32_t start, len; };
+    auto at = [](const Wander& w, uint32_t now) {
+        float t = w.len > 0 ? (float)(now - w.start) / (float)w.len : 1.0f;
+        if (t >= 1.0f) return w.to;
+        return w.from + (w.to - w.from) * t * t * (3.0f - 2.0f * t);
+    };
+    auto onward = [&](Wander& w, uint32_t now, float to, uint32_t minMs, uint32_t maxMs) {
+        w.from = at(w, now);
+        w.to = to;
+        w.start = now;
+        w.len = minMs + esp_random() % (maxMs - minMs + 1);
+    };
+    auto lowest  = [&]() { return (float)std::min(p.minValue, p.maxValue); };
+    auto highest = [&]() { return (float)std::max(p.minValue, p.maxValue); };
+    auto somewhere = [&]() { return lowest() + (highest() - lowest()) * randFloat(); };
+
+    int id = 0;
+    int64_t restMs = 0, cycleMs = 1, offsetMs = 0;
+    bool useDistance = false;
+    float distance = 0.0f, falloff = 0.0f, edge = 1.0f;
+    auto plan = [&]() {
+        int lamps = p.lampCount > 0 ? p.lampCount : std::max(1, getNumDevices());
+        id = std::max(0, getCurrentPosition()) % lamps;
+        int atOnce = std::max(1, lamps / 4);
+        // neighbouring ids would rest one after the other, a stride spreads them
+        int stride = std::max(1, (int)(lamps * 0.618f));
+        while (gcdInt(stride, lamps) != 1) stride++;
+        int slot = (int)(((int64_t)id * stride) % lamps);
+        restMs = (int64_t)p.restS * 1000;
+        cycleMs = std::max<int64_t>((int64_t)p.glowS * 1000 + restMs, (restMs + SLACK_MS) * lamps / atOnce);
+        offsetMs = cycleMs * slot / lamps;
+        // the shimmer's falloff, but not its delay or reach: those follow a voice
+        useDistance = getUseDistanceSwitch() && getDistanceMode() == 0 && getDistanceFromCenter() > 0.0f;
+        distance = getDistanceFromCenter();
+        falloff = getFalloffDistance();
+        edge = getDistanceEdge();
+    };
+    // a few seconds' play in when each rest starts, so the turns don't tick round
+    // like a clock. It only ever shortens a rest, so the count still holds.
+    auto late = [&](int64_t k) -> int64_t {
+        uint32_t h = (uint32_t)k * 2654435761u ^ (uint32_t)id * 40503u;
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        int64_t most = std::min<int64_t>(restMs / 5, 6000);
+        return most > 0 ? h % most : 0;
+    };
+    plan();
+
+    uint32_t now = millis();
+    float b = somewhere();
+    Wander bright = {b, b, now, 0};
+    Wander tint = {randFloat(), randFloat(), now, 0};
+    float flicker = b;
+    float level = 0.0f;              // 0 dark, 1 lit, eased through on the way
+    uint8_t fromPalette = p.palette;
+    uint32_t paletteAt = now - FADE_MS;
+    uint32_t last = now;
+
+    while (true) {
+        message_animation frame;
+        bool gotFrame;
+        if (overridden(frameMs, &frame, &gotFrame)) return;
+        now = millis();
+        if (gotFrame) {
+            animation_drift q = frame.animationParams.drift;
+            if (q.palette != p.palette) {
+                fromPalette = p.palette;
+                paletteAt = now;
+            }
+            bool newRange = q.minValue != p.minValue || q.maxValue != p.maxValue;
+            p = q;
+            if (newRange) onward(bright, now, somewhere(), 2500, 4000);
+            plan();
+        }
+        if (now - bright.start >= bright.len) onward(bright, now, somewhere(), 5000, 14000);
+        if (now - tint.start >= tint.len) onward(tint, now, randFloat(), 8000, 20000);
+
+        bool dark = false;
+        if (restMs > 0) {
+            int64_t into = ((int64_t)esp_timer_get_time() + getTimerOffset()) / 1000 - offsetMs;
+            int64_t k = into >= 0 ? into / cycleMs : -((-into + cycleMs - 1) / cycleMs);
+            int64_t pos = into - k * cycleMs;
+            dark = pos >= late(k) && pos < restMs;
+        }
+        // eased rather than switched, so a rest, the start, and a change of
+        // settings that moves this lamp's turn all fade
+        float step = (float)(now - last) / (float)FADE_MS;
+        last = now;
+        level = dark ? std::max(0.0f, level - step) : std::min(1.0f, level + step);
+        float shown = level * level * (3.0f - 2.0f * level);
+
+        float v = at(bright, now);
+        float spread = v * 0.10f;
+        flicker += (randFloat() * 2.0f - 1.0f) * spread * 0.3f;
+        flicker = constrain(flicker, v - spread, v + spread);
+        float out = flicker * shown;
+        if (useDistance) out = applyDistanceAttenuation(out, distance, falloff, edge);
+
+        // brighter leans to the palette's far end, as louder singing tends to be higher
+        float lift = highest() > lowest() ? (v - lowest()) / (highest() - lowest()) : 0.5f;
+        float along = 0.5f * lift + 0.5f * at(tint, now);
+        CRGB colour = driftColour(p.palette, along, out);
+        uint32_t since = now - paletteAt;
+        if (fromPalette != p.palette && since < FADE_MS) {
+            colour = blend(driftColour(fromPalette, along, out), colour, (fract8)(since * 255 / FADE_MS));
+        }
+        writeLeds(colour);
+    }
+}
 
 // Never waits: singing and MIDI frames are pushed from the radio's receive
 // callback, and a full queue must not hold that up

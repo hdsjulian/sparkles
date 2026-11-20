@@ -1873,35 +1873,70 @@ void MessageHandler::runAnimationLoopWrapper(void *pvParameters) {
     messageHandlerInstance->runAnimationLoop();
 }
 
+// The idle loop plays the drift whenever nothing else has the lamps: not while
+// music was heard and its five idle minutes haven't passed (lastMidiTime is
+// cleared then), not over a hearth, breath, candle or bioluminescence, and only
+// after a blink or strobe has finished. Once it is on it is resent every
+// DRIFT_RESEND_MS, which the lamps take as new settings, not a restart, so a
+// board that rebooted or missed it falls in within that.
 void MessageHandler::runAnimationLoop() {
-    ledInstance->resetMicrosUntilEnd();
-    // Waits are sliced so a stop request is noticed within ~50ms instead of
-    // sitting out a multi-second delay. Blink timing doesn't suffer: the sync
-    // precision comes from the startTime stamped below, not from when we wake.
     const TickType_t SLICE = pdMS_TO_TICKS(50);
+    const unsigned long DRIFT_RESEND_MS = 20000;
+    unsigned long sentAt = 0;
+    bool sent = false;
     while (!animationLoopStop) {
-        // Something permanent is on air — shimmer, MIDI, hearth. Wait it out
-        // rather than broadcasting over the top of it; when it is switched off
-        // the animation goes back to a known length and pacing resumes.
-        if (ledInstance->isAnimationEndless()) {
-            for (int i = 0; i < 10 && !animationLoopStop; i++) vTaskDelay(SLICE);
-            continue;
+        vTaskDelay(SLICE);
+        const animationEnum last = lastAnimationType;
+        if (!driftNow) {
+            if (getLastMidiTime() != 0) continue;
+            if (last == HEARTH || last == BREATH || last == BIOLUMINESCENCE || last == CANDLE) continue;
+            if (last == DRIFT && sent && !driftChanged && millis() - sentAt < DRIFT_RESEND_MS) continue;
+            if (last != DRIFT && last != OFF && last != MIDI && last != BACKGROUND_SHIMMER) {
+                const TickType_t wait = ledInstance->getNextAnimationTicks();
+                for (TickType_t waited = 0; waited < wait && !animationLoopStop && !driftNow; waited += SLICE) {
+                    vTaskDelay(SLICE);
+                }
+                if (animationLoopStop) break;
+            }
         }
-        TickType_t ticksUntilStart = ledInstance->getNextAnimationTicks();
-        TickType_t target = ticksUntilStart > 0 ? ticksUntilStart : pdMS_TO_TICKS(1000);
-        for (TickType_t waited = 0; waited < target && !animationLoopStop; waited += SLICE) {
-            vTaskDelay(SLICE);
-        }
-        if (animationLoopStop) break;
-        message_animation newAnimation;
-        newAnimation = ledInstance->createSyncAsyncBlinkRandom();
-        newAnimation.animationParams.syncAsyncBlink.startTime = esp_timer_get_time() + 1000000;
-        sendAnimation(newAnimation, -1);
-
+        driftNow = false;
+        driftChanged = false;
+        message_animation drift;
+        drift.animationType = DRIFT;
+        drift.animationParams.drift = getDriftParams();
+        drift.animationParams.drift.lampCount = (uint16_t)max(1, getNumDevices());
+        sendAnimation(drift, -1);
+        sentAt = millis();
+        sent = true;
     }
     // exit on our own terms so nobody vTaskDeletes us mid-send
     animationLoopHandle = NULL;
     vTaskDelete(NULL);
+}
+
+void MessageHandler::setDriftParams(const animation_drift& params) {
+    if (xSemaphoreTake(configMutex, portMAX_DELAY) == pdTRUE) {
+        driftParams = params;
+        xSemaphoreGive(configMutex);
+    }
+    driftChanged = true;
+}
+
+animation_drift MessageHandler::getDriftParams() {
+    animation_drift params;
+    if (xSemaphoreTake(configMutex, portMAX_DELAY) == pdTRUE) {
+        params = driftParams;
+        xSemaphoreGive(configMutex);
+    }
+    return params;
+}
+
+// Asked for by hand: on now, over whatever plays, and the music's five idle
+// minutes let go of
+void MessageHandler::startDrift() {
+    setLastMidiTime(0);
+    driftNow = true;
+    startAnimationLoopTask();
 }
 
 // Stop the idle animation loop safely. Never vTaskDelete it: it runs pinned to

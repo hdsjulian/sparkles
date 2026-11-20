@@ -226,6 +226,7 @@ enum animationEnum {
     BREATH,
     BIOLUMINESCENCE,
     HEARTH, // append only, clients decode these by number
+    DRIFT,
 };
 
 
@@ -393,6 +394,22 @@ struct animation_hearth {
                        saturation(230), brightness(70), flarePercent(3) {}
 };
 
+// The idle default, the shimmer with nobody singing: each lamp wanders on its
+// own between two brightnesses and along a palette, and now and then rests
+// dark. The rests take turns across the room by the synced clock, so never more
+// than a quarter of the lamps are out at once. Runs off one broadcast; the master
+// resends it now and then, which a lamp takes as new settings, not a restart.
+#define DRIFT_PALETTES 5
+struct animation_drift {
+  uint16_t glowS;      // how long a lamp glows between rests, at least
+  uint16_t restS;      // how long it rests dark, 0 never
+  uint16_t lampCount;  // the master's board count, the rests are shared out over it
+  uint8_t  minValue;   // the brightness each lamp wanders between
+  uint8_t  maxValue;
+  uint8_t  palette;    // 0 the shimmer's own, red to white
+  animation_drift() : glowS(60), restS(30), lampCount(0), minValue(20), maxValue(110), palette(0) {}
+};
+
 struct animation_bioluminescence {
   uint32_t minInterval;  // ms between pulses (min)
   uint32_t maxInterval;  // ms between pulses (max)
@@ -426,6 +443,7 @@ union animation_params {
   struct animation_breath breath;
   struct animation_bioluminescence bioluminescence;
   struct animation_hearth hearth;
+  struct animation_drift drift;
   animation_params() {}
   ~animation_params() {}
 };

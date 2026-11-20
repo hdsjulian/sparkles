@@ -1,10 +1,93 @@
 <script>
-  import { setSyncAsyncParams, commandStrobeAll, commandBatteryBlinkAll, commandAnimationOff, commandBreath, commandBioluminescence, commandCandleAll, commandHearth } from '$lib/api.js';
+  import { onMount } from 'svelte';
+  import { setSyncAsyncParams, commandStrobeAll, commandBatteryBlinkAll, commandAnimationOff, commandBreath, commandBioluminescence, commandCandleAll, commandHearth, getDrift, setDrift, commandDrift } from '$lib/api.js';
+  import { devices, numDevices } from '$lib/stores.js';
   import HueSatPicker from '$lib/components/HueSatPicker.svelte';
   import DistanceWave from '$lib/components/DistanceWave.svelte';
+  import NoUiSlider from '$lib/components/NoUiSlider.svelte';
 
   let error = '';
   let successMsg = '';
+
+  // ----- Drift, the idle default -----
+  // the firmware's palettes (LedHandler.cpp), FastLED hue and saturation, dim end first
+  const PALETTES = [
+    { name: 'Ember',     stops: [[21, 255], [14, 128], [7, 0]] },
+    { name: 'Dusk',      stops: [[200, 220], [240, 170], [20, 90]] },
+    { name: 'Moonlight', stops: [[160, 255], [172, 150], [150, 35]] },
+    { name: 'Sea glass', stops: [[128, 255], [112, 170], [96, 60]] },
+    { name: 'Aurora',    stops: [[96, 255], [130, 230], [190, 210]] },
+  ];
+
+  // FastLED's rainbow hue isn't the CSS wheel: yellow sits at 64, not 43
+  function fastledCss(h, s) {
+    const anchors = [0, 30, 60, 120, 180, 240, 270, 330, 360];
+    const i = Math.min(7, Math.floor(h / 32));
+    const deg = anchors[i] + (anchors[i + 1] - anchors[i]) * (h - i * 32) / 32;
+    const sat = s / 255;
+    const f = (n) => {
+      const k = (n + deg / 60) % 6;
+      return Math.round(255 * (1 - sat * Math.max(0, Math.min(k, 4 - k, 1))));
+    };
+    return `rgb(${f(5)}, ${f(3)}, ${f(1)})`;
+  }
+
+  function paletteAt(stops, along) {
+    const x = along * 2;
+    const i = x >= 1 ? 1 : 0;
+    const t = x - i;
+    let dh = stops[i + 1][0] - stops[i][0];
+    if (dh > 128) dh -= 256; else if (dh < -128) dh += 256;
+    const h = ((stops[i][0] + Math.round(dh * t)) % 256 + 256) % 256;
+    return fastledCss(h, stops[i][1] + (stops[i + 1][1] - stops[i][1]) * t);
+  }
+
+  const gradient = (stops) =>
+    `linear-gradient(to right, ${[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(a => paletteAt(stops, a)).join(', ')})`;
+
+  let drift = { min: 20, max: 110, glowS: 60, restS: 30, palette: 0 };
+  let driftSlider;
+  let driftLoaded = false;
+
+  onMount(async () => {
+    try {
+      drift = { ...drift, ...(await getDrift()) };
+      if (driftSlider) driftSlider.setValues([drift.min, drift.max]);
+      driftLoaded = true;
+    } catch (e) {
+      error = `Could not load the drift: ${e.message}`;
+    }
+  });
+
+  // what the quarter cap makes of glow and rest, as the lamps work it out
+  $: lamps = Math.max(1, $numDevices, $devices.size);
+  $: atOnce = Math.max(1, Math.floor(lamps / 4));
+  $: cycleS = drift.restS > 0 ? Math.max(drift.glowS + drift.restS, (drift.restS + 1) * lamps / atOnce) : drift.glowS;
+  $: glowEffective = Math.round(cycleS - drift.restS);
+
+  // every change goes straight to the lamps, a drift on air takes it over without starting again
+  async function saveDrift(change) {
+    error = '';
+    drift = { ...drift, ...change };
+    try {
+      await setDrift(drift);
+      successMsg = 'Drift saved';
+      setTimeout(() => { successMsg = ''; }, 1500);
+    } catch (e) {
+      error = e.message;
+    }
+  }
+
+  async function startDrift() {
+    error = '';
+    try {
+      await commandDrift();
+      successMsg = 'Drift started';
+      setTimeout(() => { successMsg = ''; }, 2500);
+    } catch (e) {
+      error = e.message;
+    }
+  }
 
   // ----- Strobe -----
   let strobe = { frequency: 10, duration: 3000, hue: 0, saturation: 0, brightness: 255 };
@@ -261,7 +344,8 @@
   </div>
   <p style="font-size:0.85rem;color:var(--color-text-muted);margin:-0.25rem 0 1rem;">
     Singing, MIDI and the headband take the lamps over. After 5 minutes without any of them, the last
-    Bioluminescence, Candle, Hearth or Breath started here starts again. All Off forgets it.
+    Bioluminescence, Candle, Hearth or Breath started here starts again, or else the Drift. All Off
+    stops everything, the Drift too, until ▶ Animate or Start Drift.
   </p>
 
   {#if error}
@@ -270,6 +354,66 @@
   {#if successMsg}
     <div class="status-msg success">{successMsg}</div>
   {/if}
+
+  <!-- Drift -->
+  <div class="card" style="margin-bottom:1.25rem;">
+    <div class="card-title">Drift — the idle default</div>
+    <p style="font-size:0.85rem;color:var(--color-text-muted);margin-bottom:0.75rem;">
+      The shimmer with nobody singing: every lamp wanders slowly on its own within the brightness
+      range and along the palette, brighter leaning to its far end, and now and then rests dark.
+      Never more than a quarter of the lamps rest at once. Changes reach the lamps as you make them.
+    </p>
+
+    <div class="param-heading">Palette</div>
+    <div class="palettes">
+      {#each PALETTES as p, i}
+        <button class="palette" class:chosen={drift.palette === i} disabled={!driftLoaded}
+                on:click={() => saveDrift({ palette: i })}>
+          <span class="swatch" style="background:{gradient(p.stops)}"></span>
+          <span>{p.name}{i === 0 ? ' (default)' : ''}</span>
+        </button>
+      {/each}
+    </div>
+
+    <div class="param-heading">Brightness (0–255)</div>
+    <div class="slider-row">
+      <span class="slider-val">{drift.min}</span>
+      <div class="slider-container">
+        <NoUiSlider
+          bind:this={driftSlider}
+          min={0}
+          max={255}
+          start={[drift.min, drift.max]}
+          step={1}
+          connect={true}
+          tooltips={true}
+          disabled={!driftLoaded}
+          on:change={(e) => saveDrift({ min: Math.round(e.detail[0]), max: Math.round(e.detail[1]) })}
+        />
+      </div>
+      <span class="slider-val">{drift.max}</span>
+    </div>
+
+    <div class="form-row" style="margin-top:1rem;">
+      <div class="form-group">
+        <label>Glow, at least (s)</label>
+        <input type="number" min="0" max="3600" value={drift.glowS} disabled={!driftLoaded}
+               on:change={(e) => saveDrift({ glowS: Math.max(0, Math.min(3600, +e.target.value || 0)) })} />
+      </div>
+      <div class="form-group">
+        <label>Rest dark (s, 0 never)</label>
+        <input type="number" min="0" max="3600" value={drift.restS} disabled={!driftLoaded}
+               on:change={(e) => saveDrift({ restS: Math.max(0, Math.min(3600, +e.target.value || 0)) })} />
+      </div>
+    </div>
+    {#if drift.restS > 0}
+      <p style="font-size:0.85rem;color:var(--color-text-muted);margin-bottom:0.75rem;">
+        With {lamps} lamp{lamps === 1 ? '' : 's'}, at most <strong>{atOnce}</strong> rest at once, so each
+        glows about <strong>{glowEffective} s</strong> between rests of {drift.restS} s{glowEffective > drift.glowS + 1 ? ' — the quarter cap stretches the glow' : ''}.
+      </p>
+    {/if}
+    <button class="btn btn-primary" on:click={startDrift}>Start Drift now</button>
+  </div>
 
   <!-- Battery Blink -->
   <div class="card" style="margin-bottom:1.25rem;">
@@ -539,5 +683,56 @@
   .time-block {
     flex: 1;
     min-width: 200px;
+  }
+
+  .palettes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+
+  .palette {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.4rem;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    background: var(--color-surface);
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .palette.chosen {
+    border-color: var(--color-accent);
+  }
+
+  .swatch {
+    display: block;
+    height: 28px;
+    border-radius: 5px;
+  }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 2.25rem;
+  }
+
+  .slider-container {
+    flex: 1;
+  }
+
+  .slider-val {
+    min-width: 40px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--color-accent);
+    text-align: right;
   }
 </style>

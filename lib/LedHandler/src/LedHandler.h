@@ -108,6 +108,7 @@ private:
     void runBreath();
     void runBioluminescence();
     void runHearth();
+    void runDrift();
 
     static void ledsOff();
     float midiHue = 25.0f / 360.0f;

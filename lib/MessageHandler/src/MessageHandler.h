@@ -167,15 +167,17 @@ public:
     void startClapSyncTask();
     void startAnimationLoopTask();
     void stopAnimationLoop();
-    // Restart the idle loop only if it was ever switched on. Sync/sleep/wake all
-    // stop it and put it back afterwards, and those restores used to start it
-    // from nothing — so a master reboot followed by clients announcing lit the
-    // whole installation up on its own. Ambient is now opt-in per session.
+    // Restart the idle loop unless it was switched off. Sync/sleep/wake all stop
+    // it and put it back afterwards. It plays the drift, the default whenever
+    // nothing else has the lamps, so a reboot brings it back on its own.
     void resumeAnimationLoop() { if (animationLoopEnabled) startAnimationLoopTask(); }
     void setAnimationLoopEnabled(bool on) { animationLoopEnabled = on; }
     // non-blocking: ask the loop to end without waiting for it (hot MIDI path)
     void requestAnimationLoopStop() { if (animationLoopHandle != nullptr) animationLoopStop = true; }
     bool isAnimationLoopRunning() { return animationLoopHandle != nullptr; }
+    void setDriftParams(const animation_drift& params);
+    animation_drift getDriftParams();
+    void startDrift();
     animationEnum getLastAnimationType() { return lastAnimationType; }
     void startDarkroomTask();
     void stopDarkroomTask();
@@ -341,8 +343,11 @@ private:
     message_darkroom_params darkroomParams;
     SemaphoreHandle_t configMutex, updateOTAMutex;
     volatile bool animationLoopStop = false; // cooperative stop for runAnimationLoop
-    // deliberately not persisted: a reboot comes back with ambient off
-    volatile bool animationLoopEnabled = false;
+    // not persisted: Stop keeps the drift off until Animate, or a reboot
+    volatile bool animationLoopEnabled = true;
+    animation_drift driftParams;
+    volatile bool driftChanged = false; // new settings, resent if the drift is on air
+    volatile bool driftNow = false;     // sent at once, over whatever plays
     volatile bool darkroomStop = false; // cooperative stop for runDarkroomTask
     TaskHandle_t announceTaskHandle = nullptr, timerSyncHandle = nullptr, allTimerSyncHandle = nullptr, fastResyncHandle = nullptr, batterySyncHandle = nullptr, wifiToggleTask = nullptr, otaUpdateHandle = nullptr, clapTaskHandle = nullptr, calculatePositionsHandle = nullptr, clapSyncHandle = nullptr, handleSendHandle = nullptr, handleReceiveHandle = nullptr, animationLoopHandle = nullptr, darkroomHandle = nullptr, distCalHandle = nullptr, micTestTaskHandle = nullptr, resetClientsHandle = nullptr;
     esp_now_peer_info_t peerInfo;

@@ -8,7 +8,7 @@ export const animating = writable(false);
 // the master's `animating` is only its idle loop; these keep running on the lamps
 // without it, and the dashboard showed them as off with Stop greyed out. Not the
 // shimmer or midi: the master keeps naming them long after the singing stopped
-const LASTING = new Set(['breath', 'hearth', 'bioluminescence', 'candle']);
+const LASTING = new Set(['breath', 'hearth', 'bioluminescence', 'candle', 'drift']);
 export const isLasting = (animation) => LASTING.has(animation);
 // s since the master last had singing, MIDI or headband, -1 for none
 export const musicAgo = writable(-1);

@@ -77,6 +77,18 @@ export const commandHearth = (params) => {
   return fetch(`${BASE}/commandHearth?${qs}`).then(r => r.json());
 };
 
+// the drift, the idle default
+export const getDrift = () =>
+  fetch(`${BASE}/getDrift`).then(r => r.json());
+
+export const setDrift = (params) => {
+  const qs = new URLSearchParams(params).toString();
+  return fetch(`${BASE}/setDrift?${qs}`).then(r => r.json());
+};
+
+export const commandDrift = () =>
+  fetch(`${BASE}/commandDrift`).then(r => r.json());
+
 export const commandBioluminescence = (params) => {
   const qs = new URLSearchParams(params).toString();
   return fetch(`${BASE}/commandBioluminescence?${qs}`).then(r => r.json());

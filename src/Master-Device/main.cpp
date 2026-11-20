@@ -38,6 +38,7 @@ static const char* animationTypeName(animationEnum type) {
         case BREATH:             return "breath";
         case BIOLUMINESCENCE:    return "bioluminescence";
         case HEARTH:             return "hearth";
+        case DRIFT:              return "drift";
         default:                 return "unknown";
     }
 }
@@ -95,7 +96,7 @@ static void startEmergencyBreath() {
 
 // The command that started the last breath, hearth, bioluminescence, candle or darkroom,
 // started again by that idle timeout: singing, MIDI and the headband each take
-// the lamps over and leave them dark. Empty: the idle loop, or nothing at all.
+// the lamps over and leave them dark. Empty: the drift, or nothing after a Stop.
 static char lastAmbientCmd[512] = "";
 
 static TaskHandle_t sleepBroadcastTaskHandle = NULL;
@@ -399,7 +400,7 @@ static void handleSerialCommand(const char* line) {
             strlcpy(lastAmbientCmd, line, sizeof(lastAmbientCmd));
             prefs.putString("ambient", lastAmbientCmd);
         }
-    } else if (strcmp(cmd, "animation_off") == 0 || strcmp(cmd, "animate_toggle") == 0) {
+    } else if (strcmp(cmd, "animation_off") == 0 || strcmp(cmd, "animate_toggle") == 0 || strcmp(cmd, "drift") == 0) {
         if (lastAmbientCmd[0]) {
             lastAmbientCmd[0] = '\0';
             prefs.remove("ambient");
@@ -418,7 +419,7 @@ static void handleSerialCommand(const char* line) {
             msgHandler.setAnimationLoopEnabled(false); // stays off until asked for again
             msgHandler.stopAllAnimations();
         } else {
-            msgHandler.startAnimationLoopTask();
+            msgHandler.startDrift();
         }
         JsonDocument r;
         r["event"] = "animate_status";
@@ -924,6 +925,20 @@ static void handleSerialCommand(const char* line) {
         anim.animationParams.hearth.flarePercent = doc["flarePercent"] | 3;
         msgHandler.sendAnimation(anim, doc["boardId"] | -1);
 
+    } else if (strcmp(cmd, "drift") == 0) {
+        msgHandler.startDrift();
+
+    } else if (strcmp(cmd, "set_drift") == 0) {
+        // kept in prefs: the idle loop plays it without the pi
+        animation_drift p = msgHandler.getDriftParams();
+        p.minValue = constrain(doc["min"] | (int)p.minValue, 0, 255);
+        p.maxValue = constrain(doc["max"] | (int)p.maxValue, 0, 255);
+        p.glowS    = constrain(doc["glowS"] | (int)p.glowS, 0, 3600);
+        p.restS    = constrain(doc["restS"] | (int)p.restS, 0, 3600);
+        p.palette  = constrain(doc["palette"] | (int)p.palette, 0, DRIFT_PALETTES - 1);
+        msgHandler.setDriftParams(p);
+        prefs.putBytes("drift", &p, sizeof(p));
+
     } else if (strcmp(cmd, "bioluminescence") == 0) {
         message_animation anim;
         anim.animationType = BIOLUMINESCENCE;
@@ -1297,6 +1312,13 @@ void setup()
     msgHandler.setSpeakerDelayUs(prefs.getInt("speakerDelay", 0));
     msgHandler.setSoundSpeed(prefs.getFloat("soundSpeed", 343.0f));
     prefs.getString("ambient", "").toCharArray(lastAmbientCmd, sizeof(lastAmbientCmd));
+    {
+        animation_drift drift;
+        if (prefs.getBytesLength("drift") == sizeof(drift)) {
+            prefs.getBytes("drift", &drift, sizeof(drift));
+            msgHandler.setDriftParams(drift);
+        }
+    }
     if (prefs.isKey("sleepH")) {
         msgHandler.setSleepTime(prefs.getInt("sleepH"), prefs.getInt("sleepM"), prefs.getInt("sleepS"));
         msgHandler.setWakeupTime(prefs.getInt("wakeH"), prefs.getInt("wakeM"), prefs.getInt("wakeS"));

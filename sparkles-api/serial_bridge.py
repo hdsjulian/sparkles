@@ -79,6 +79,10 @@ _AIR_PATH         = os.environ.get("SPARKLES_AIR", "/home/julian/sparkles/sparkl
 # the midi params (aubio thresholds, distance effects): the master holds them in RAM
 # only, so they are re-pushed on every serial connect like the speaker delay
 _MIDI_PARAMS_PATH = os.environ.get("SPARKLES_MIDI_PARAMS", "/home/julian/sparkles/sparkles-api/midi_params.json")
+# the drift, the idle default: brightness range, glow and rest, palette. The
+# master keeps them in its prefs too, this is pushed on connect so the two agree
+_DRIFT_PATH = os.environ.get("SPARKLES_DRIFT", "/home/julian/sparkles/sparkles-api/drift.json")
+DRIFT_DEFAULTS = {"min": 20, "max": 110, "glowS": 60, "restS": 30, "palette": 0}
 
 
 def sound_speed(temp_c: float) -> float:
@@ -203,6 +207,7 @@ class SerialBridge:
         self.speaker = self._load_speaker()
         self.air = self._load_air()
         self.midi_params = self._load_midi_params()
+        self.drift = self._load_drift()
         self.clock_trusted = self._load_clock_trust()
         self._clock_negotiated = True  # armed (set False) on each serial connect
         self.sleep_test_events = self._load_sleep_test_events()
@@ -410,6 +415,26 @@ class SerialBridge:
         # nothing saved yet: the master keeps its compiled-in defaults
         if self.midi_params:
             self.send({"cmd": "set_midi_params", **self.midi_params})
+
+    @staticmethod
+    def _load_drift() -> dict:
+        try:
+            with open(_DRIFT_PATH) as f:
+                return {**DRIFT_DEFAULTS, **json.load(f)}
+        except Exception:
+            return dict(DRIFT_DEFAULTS)
+
+    def set_drift(self, params: dict):
+        self.drift = {**self.drift, **params}
+        try:
+            with open(_DRIFT_PATH, "w") as f:
+                json.dump(self.drift, f, indent=2)
+        except Exception as exc:
+            logger.warning("Could not save drift to %s: %s", _DRIFT_PATH, exc)
+        self._send_drift()
+
+    def _send_drift(self):
+        self.send({"cmd": "set_drift", **self.drift})
 
     @staticmethod
     def _load_sleep_test_events() -> list:
@@ -822,6 +847,7 @@ class SerialBridge:
             self._send_speaker_delay()
             self._send_sound_speed()
             self._send_midi_params()
+            self._send_drift()
 
             # --- read loop (TX happens on the dedicated writer thread) ---
             # Everything waiting in one read, split into lines here. readline()

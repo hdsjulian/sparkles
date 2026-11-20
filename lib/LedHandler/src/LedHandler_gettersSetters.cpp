@@ -107,6 +107,7 @@ void LedHandler::setAnimation(message_animation& animationData) {
         case BACKGROUND_SHIMMER:
         case MIDI:
         case HEARTH:
+        case DRIFT:
             microsUntilEnd = ANIMATION_ENDLESS; // runs until something replaces it
             break;
         case STROBE:
