@@ -65,7 +65,7 @@ RESEND_AFTER = 0.25   # force a frame this often even when nothing has changed
 HOLD_THROUGH = 3.0    # seconds without frames before the lamps are let go
 RECONNECT_HOLD = 30.0 # ...unless the link dropped on a head: held this long
 CONNECTED_FOR = 2.0   # frames this recent: the headband is switched on and linked
-WAITING_PERIOD = 5.0  # seconds, the waiting glow's slow pulse
+WAITING_PERIOD = 12.0 # seconds, the waiting glow's slow pulse: 6 up, 6 down
 WAITING_DEPTH = 0.35  # how far it dips, a share of its brightness
 
 parser = argparse.ArgumentParser(description="Muse settling score → Sparkles lamps")

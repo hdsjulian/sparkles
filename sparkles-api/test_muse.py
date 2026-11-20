@@ -1268,8 +1268,8 @@ def bridge_holds():
 
     # the pulse itself: slow, and only a slight dip
     lo = 1.0 - muse_bridge.WAITING_DEPTH
-    check("the glow pulses slightly, every few seconds",
-          0.5 <= lo < 0.8 and 3.0 <= muse_bridge.WAITING_PERIOD <= 8.0,
+    check("the glow pulses slightly and slowly, six seconds up and six down",
+          0.5 <= lo < 0.8 and 10.0 <= muse_bridge.WAITING_PERIOD <= 20.0,
           (lo, muse_bridge.WAITING_PERIOD))
 
 
