@@ -237,6 +237,61 @@ def absolute():
 
 
 
+def fit():
+    print("each visitor's calm point fitted to them")
+    import random
+    rng = random.Random(2)
+    n = lambda v, p: v * (1 + rng.uniform(-p, p))
+    # sitting quietly, but with a tense jaw and a nervous heart, as the
+    # visitors who could not light the room were
+    tense = lambda: {"alpha": n(0.20, .1), "beta": n(0.15, .1), "theta": n(0.6, .1),
+                     "still": n(0.005, .15), "emg": n(2e5, .15), "bpm": n(85.0, .03)}
+    relaxed = lambda: {"alpha": n(0.45, .1), "beta": n(0.10, .1), "theta": n(0.45, .1),
+                       "still": n(0.0025, .15), "emg": n(1e4, .15), "bpm": n(60.0, .03)}
+
+    def run(frames, secs, s=None, t=0.0):
+        s = s or muse.Settle()
+        out = None
+        for _ in range(max(1, int(secs / 0.1))):
+            t += 0.1
+            out = s.update(t, 0.1, True, frames())
+        return s, t, out
+
+    saved = muse.args.fit
+    muse.args.fit = 0.0
+    _, _, out = run(tense, 90)
+    held = out["settle"]
+    check("on one scale a tense visitor sits near the faint glow", held < 0.15, f"{held:.2f}")
+    muse.args.fit = 0.75
+    s, t, out = run(tense, 10)
+    check("the calm point is not fitted before they have sat a while",
+          s.calm_point() == muse.args.calm, s.calm_point())
+    s, t, out = run(tense, 80, s, t)
+    want = muse.args.calm + 0.75 * max(-muse.FIT_LIMIT, min(muse.FIT_LIMIT, s.usual - muse.args.calm))
+    check("then it moves three quarters of the way to where they sit",
+          s.usual < 0.4 and abs(s.calm_point() - want) < 1e-9, (s.usual, s.calm_point()))
+    check("and the lamps come up toward the calm point's brightness",
+          out["settle"] > held + 0.1, f"{held:.2f} -> {out['settle']:.2f}")
+    s, t, out = run(relaxed, 60, s, t)
+    check("relaxing from there lights the room", out["settle"] > 0.8, f"{out['settle']:.2f}")
+    muse.args.fit = 0.0
+    check("a new fit applies at once", s.calm_point() == muse.args.calm, s.calm_point())
+    muse.args.fit = 0.75
+    _, _, natural = run(relaxed, 60, muse.Settle())
+    muse.args.fit = 0.0
+    _, _, flat = run(relaxed, 60, muse.Settle())
+    muse.args.fit = 0.75
+    check("a natural is held to a higher calm point, but still glows above it",
+          muse.args.start < natural["settle"] < flat["settle"],
+          f"{natural['settle']:.2f} vs {flat['settle']:.2f}")
+    s.reset()
+    check("the next visitor starts unfitted", s.usual is None and s.calm_point() == muse.args.calm)
+    muse.args.reference = "arrival"
+    s.usual = 0.3
+    check("against arrival nothing is fitted", s.calm_point() == muse.args.calm)
+    muse.args.reference = "absolute"
+    muse.args.fit = saved
+
 def adapters():
     print("which Bluetooth radio")
     root = tempfile.mkdtemp()
@@ -1255,6 +1310,7 @@ if __name__ == "__main__":
     decode()
     settle()
     absolute()
+    fit()
     adapters()
     life()
     contact()

@@ -2376,6 +2376,9 @@ _BRAIN_DEFAULTS = {"ppg": True, "anchor": 40.0, "start": 0.3, "up": 0.1, "down":
                    "reference": "absolute",
                    # the lamps follow how calm someone is now, or build up over time
                    "model": "follow", "calm": 0.5, "range": 0.25,
+                   # each visitor's calm point moved this share of the way to
+                   # where they sit: one person lit the room, the others not
+                   "fit": 0.75,
                    # each heartbeat's flare in the lamps, and how far ahead of
                    # the beat it is sent so it lands on it
                    "pulse": 0.0, "pulseLead": 0.2,
@@ -2462,7 +2465,7 @@ async def _brain_spawn():
     muse = [sys.executable, "-u", os.path.join(_MUSE_DIR, "muse.py"), "--json",
             "--anchor", str(s["anchor"]), "--start", str(s["start"]), "--up", str(s["up"]),
             "--down", str(s["down"]), "--reference", s["reference"], "--model", s["model"],
-            "--calm", str(s["calm"]), "--range", str(s["range"]),
+            "--calm", str(s["calm"]), "--range", str(s["range"]), "--fit", str(s["fit"]),
             "--pulse", str(s["pulse"]), "--pulse-lead", str(s["pulseLead"])]
     if s["ppg"]:
         muse.append("--ppg")
@@ -2651,6 +2654,7 @@ async def brain_tune(
     down: float | None = Query(default=None, ge=0.005, le=2.0),
     calm: float | None = Query(default=None, ge=0.05, le=0.95),
     span: float | None = Query(default=None, ge=0.02, le=0.5, alias="range"),
+    fit: float | None = Query(default=None, ge=0.0, le=1.0),
     pulse: float | None = Query(default=None, ge=0.0, le=1.0),
     pulseLead: float | None = Query(default=None, ge=0.0, le=1.0),
     model: str | None = Query(default=None, pattern="^(follow|build)$"),
@@ -2664,7 +2668,7 @@ async def brain_tune(
     simple sliders are kept too, but only the page reads them: it turns them
     into the values muse.py gets."""
     changed = {name: value for name, value in (("start", start), ("up", up), ("down", down),
-                                               ("calm", calm), ("range", span),
+                                               ("calm", calm), ("range", span), ("fit", fit),
                                                ("pulse", pulse), ("pulseLead", pulseLead),
                                                ("model", model), ("reference", reference),
                                                ("simple", simple), ("ease", ease),

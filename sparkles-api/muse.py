@@ -46,7 +46,7 @@ Run:
     python muse.py --json          # one JSON object per line, for piping
 
 Type `reset` and enter while it runs to learn the baseline again, or
-`set up 0.2` (start, up, down, calm or range) or `set model build` to change
+`set up 0.2` (start, up, down, calm, range or fit) or `set model build` to change
 the lamp curve on the fly.
 
 The headband must not be connected to the Muse phone app at the same time, and
@@ -149,6 +149,13 @@ STEADY_FOR = 10.0
 STEADY_DRIFT = 1.25
 MODELS = ("follow", "build")
 REFERENCES = ("absolute", "arrival")
+# On the absolute scale a visitor's calm point moves --fit of the way toward
+# where their evidence sat over their first FIT_FOR seconds, FIT_LIMIT at most.
+# Of the first five visits logged on the Zero one sat at 0.66 and lit the room,
+# the rest at 0.33-0.56: a tense jaw or ear electrodes on hair read 5-25 times
+# the seated temple level, a nervous heart 77-89 bpm, their alpha half as strong.
+FIT_FOR = 20.0
+FIT_LIMIT = 0.2
 # The absolute scale: what someone sitting quietly at a desk reads, from the
 # desk and talk recordings of 2026-10-25 and 27. Each signal scores 0.5 there,
 # and a step better or worse (a doubling, or 8 bpm) moves it to 0.73 or 0.27.
@@ -209,6 +216,11 @@ parser.add_argument("--range",    type=float, default=0.25,
                     help="follow: evidence this far above the calm point lights the "
                          "lamps fully, as far below it leaves a faint red glow "
                          "(default 0.25)")
+parser.add_argument("--fit",      type=float, default=0.0,
+                    help="With --reference absolute, how far each visitor's calm point "
+                         "moves toward where their evidence sat over their first "
+                         f"{FIT_FOR:.0f}s, 0..1: 0 the same for everybody, 1 all the way, "
+                         f"{FIT_LIMIT} at most (default 0)")
 parser.add_argument("--start",    type=float, default=0.3,
                     help="Settle at the calm point; with --reference arrival also "
                          "where a session starts once the baseline is learned "
@@ -501,15 +513,15 @@ class Baseline:
         return 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, d / self.scale))))
 
 
-def _lamp_target(evidence):
+def _lamp_target(evidence, calm):
     """follow's brightness for this much evidence: --start at the calm point,
     full --range above it and the faint glow --range below, straight lines
     between. Evidence rarely gets near 0 or 1, so a line over all of it would
     keep the lamps in a narrow band."""
     span = max(args.range, 0.01)
-    if evidence >= args.calm:
-        return min(1.0, args.start + (1.0 - args.start) * (evidence - args.calm) / span)
-    return max(0.0, args.start * (1.0 - (args.calm - evidence) / span))
+    if evidence >= calm:
+        return min(1.0, args.start + (1.0 - args.start) * (evidence - calm) / span)
+    return max(0.0, args.start * (1.0 - (calm - evidence) / span))
 
 
 def _tone(level):
@@ -552,6 +564,8 @@ class Settle:
         self.level = 0.0
         self.frozen = False
         self.lost_since = None
+        self.early = []         # evidence over the first FIT_FOR seconds
+        self.usual = None       # and its median, where this visitor sits
         if args.reference == "absolute":
             # nothing to learn: everybody is scored on the same scale
             self.base = {n: Baseline.fixed(*ref) for n, ref in ABSOLUTE.items()}
@@ -565,6 +579,13 @@ class Settle:
             "still": Baseline(True, ratio=True),    # accelerometer spread
             "emg":   Baseline(True, ratio=True),    # jaw / temple tension
         }
+
+    def calm_point(self) -> float:
+        """--calm, moved --fit of the way toward where this visitor sits."""
+        if self.usual is None or args.reference != "absolute":
+            return args.calm
+        shift = max(-FIT_LIMIT, min(FIT_LIMIT, self.usual - args.calm))
+        return args.calm + args.fit * shift
 
     def describe(self) -> str:
         """Each channel's score with its value against arrival, for the log —
@@ -645,11 +666,19 @@ class Settle:
             return {"settle": self.level, "session": elapsed, "phase": "live",
                     "evidence": None, "scores": rounded}
         evidence = sum(w * v for w, v in used) / total
+        if self.usual is None and args.reference == "absolute":
+            self.early.append(evidence)
+            if elapsed >= FIT_FOR:
+                self.usual = float(np.median(self.early))
+                self.early = []
+                log.info("this visitor sits at evidence %.2f — calm point %.2f",
+                         self.usual, self.calm_point())
+        calm = self.calm_point()
 
         if args.model == "follow":
             # --up and --down are the share of the way there closed per second,
             # so the lamps glide rather than track every wobble of the evidence
-            target = _lamp_target(evidence)
+            target = _lamp_target(evidence, calm)
             rate = args.up if target > self.level else args.down
             self.level += (target - self.level) * (1.0 - math.exp(-rate * dt))
         else:
@@ -659,7 +688,7 @@ class Settle:
             # to earn, and tensing up dims a bright room fast but never quite to
             # dark. --up and --down are those shares per second at full
             # strength.
-            calm = min(max(args.calm, 0.01), 0.99)
+            calm = min(max(calm, 0.01), 0.99)
             gap = evidence - calm
             drift = gap / (1.0 - calm) if gap >= 0 else gap / calm
             drift = max(-1.0, min(1.0, drift))
@@ -869,7 +898,7 @@ class Recording:
                     "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "settings": {k: getattr(args, k) for k in
                                  ("reference", "model", "anchor", "start", "up", "down",
-                                  "calm", "range", "window", "smooth")},
+                                  "calm", "range", "fit", "window", "smooth")},
                     "weights": dict(WEIGHTS),
                     "steady": {"channels": STEADY_CHANNELS, "for": STEADY_FOR,
                                "drift": STEADY_DRIFT}})
@@ -912,7 +941,8 @@ class Recording:
         fr = self.frames
         mean = lambda xs: round(float(np.mean(xs)), 3) if xs else None
         ev = [f["evidence"] for f in fr if f.get("evidence") is not None]
-        calm = fr[0]["calm_point"] if fr else args.calm
+        # the calm point it ended on, fitted to the visitor by then
+        calm = fr[-1]["calm_point"] if fr else args.calm
         scores = {}
         for f in fr:
             for k, v in (f.get("scores") or {}).items():
@@ -921,7 +951,8 @@ class Recording:
         return {"label": self.label, "outcome": outcome, "file": self.name,
                 "seconds": round(time.monotonic() - self.since) if self.since else 0,
                 "evidence": mean(ev), "calm_point": calm,
-                "above_calm_point": mean([1.0 if e > calm else 0.0 for e in ev]),
+                "above_calm_point": mean([1.0 if f["evidence"] > f["calm_point"] else 0.0
+                                          for f in fr if f.get("evidence") is not None]),
                 "settle": ({"start": fr[0]["settle"], "end": fr[-1]["settle"],
                             "max": max(f["settle"] for f in fr)} if fr else None),
                 "scores": {k: mean(v) for k, v in scores.items()},
@@ -1176,8 +1207,8 @@ class Muse:
                 self.settle.reset()
                 if value == "absolute":
                     self.settle.level = level
-        elif name in ("start", "up", "down", "calm", "range", "pulse", "pulse_lead"):
-            if name in ("pulse", "pulse_lead"):
+        elif name in ("start", "up", "down", "calm", "range", "fit", "pulse", "pulse_lead"):
+            if name in ("fit", "pulse", "pulse_lead"):
                 value = max(0.0, min(1.0, value))
             setattr(args, name, value)
             log.info("%s set to %.2f", name, value)
@@ -1411,7 +1442,7 @@ class Muse:
                          for ch, a in amps.items()},
             "evidence": (None if st.get("evidence") is None
                          else round(st["evidence"], 3)),
-            "calm_point": args.calm,
+            "calm_point": round(self.settle.calm_point(), 3),
             # where the lamps stand against the calm point, for their colour
             "tone": round(_tone(st["settle"]), 3),
             "scores": st.get("scores", {}),

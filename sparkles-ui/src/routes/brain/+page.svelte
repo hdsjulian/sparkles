@@ -30,6 +30,9 @@
   let model = 'follow';
   let calm = 0.5;
   let range = 0.25;
+  // on one scale, each visitor's calm point moved this share of the way to
+  // where they sit over their first 20 s
+  let fit = 0.75;
   let startLevel = 0.3;
   let up = 0.1;
   let down = 0.15;
@@ -43,16 +46,16 @@
   let pulseLead = 0.2;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
-    if (saved) ({ anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+    if (saved) ({ anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
                   simple, ease, lively, pulse, pulseLead } =
-      { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+      { anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
         simple, ease, lively, pulse, pulseLead, ...saved });
   } catch { /* no storage here — defaults are fine */ }
 
   function save() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(
-        { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
+        { anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
           simple, ease, lively, pulse, pulseLead }));
     } catch { /* not persisted, still works */ }
   }
@@ -149,11 +152,13 @@
 
   $: evidence = s.evidence ?? null;
   $: scores = Object.entries(s.scores ?? {});
-  $: heading = evidence === null ? null : target(evidence, calm, range, startLevel);
+  // the calm point this visitor is held to, once fitted to them
+  $: calmNow = s.calm_point ?? calm;
+  $: heading = evidence === null ? null : target(evidence, calmNow, range, startLevel);
   $: trend = evidence === null ? null
     : model === 'follow' ? (Math.abs(heading - settle) < 0.02 ? 'holding'
                             : heading > settle ? 'rising' : 'falling')
-    : evidence > calm ? 'rising'
+    : evidence > calmNow ? 'rising'
     : settle > 0 ? 'falling' : 'holding at dark';
 
   const scoreName = {
@@ -245,7 +250,7 @@
         ppg = p.ppg; anchor = p.anchor; wornValue = p.minValue;
         maxValue = p.maxValue; startLevel = p.start; up = p.up; down = p.down;
         reference = p.reference ?? reference; model = p.model ?? model;
-        calm = p.calm ?? calm; range = p.range ?? range;
+        calm = p.calm ?? calm; range = p.range ?? range; fit = p.fit ?? fit;
         simple = p.simple ?? simple; ease = p.ease ?? ease; lively = p.lively ?? lively;
         pulse = p.pulse ?? pulse; pulseLead = p.pulseLead ?? pulseLead;
         if (p.weights) weights = { ...weights, ...p.weights };
@@ -508,7 +513,7 @@
       {#if model === 'follow'}
         <span>evidence — lamps heading for {heading.toFixed(2)}</span>
       {:else}
-        <span>evidence — needs above {calm.toFixed(2)} to rise</span>
+        <span>evidence — needs above {calmNow.toFixed(2)} to rise</span>
       {/if}
       <span class:up={trend === 'rising'} class:down={trend !== 'rising'}>{trend}</span>
     {/if}
@@ -517,7 +522,7 @@
   <svg class="chart" viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none">
     <line class="grid" x1="0" x2={CHART_W} y1={y(1)} y2={y(1)} />
     <line class="grid" x1="0" x2={CHART_W} y1={y(0.5)} y2={y(0.5)} />
-    <line class="calm" x1="0" x2={CHART_W} y1={y(calm)} y2={y(calm)} />
+    <line class="calm" x1="0" x2={CHART_W} y1={y(calmNow)} y2={y(calmNow)} />
     <path class="ev" d={path(history, 'ev')} />
     <path class="st" d={path(history, 'settle')} />
   </svg>
@@ -573,8 +578,8 @@
     <span class="sname">Easy ↔ hard</span>
     <input type="range" min="0" max="1" step="0.05" bind:value={ease} on:change={applySimple} />
     <span class="sval">{ease.toFixed(2)}</span>
-    <span class="dim shint">how calm someone has to be before the lamps brighten — calm
-      point {calm.toFixed(2)}, brightness there {startLevel.toFixed(2)}</span>
+    <span class="dim shint">the sensitivity: how calm someone has to be before the lamps
+      brighten — calm point {calm.toFixed(2)}, brightness there {startLevel.toFixed(2)}</span>
 
     <span class="sname">Gentle ↔ lively</span>
     <input type="range" min="0" max="1" step="0.05" bind:value={lively} on:change={applySimple} />
@@ -620,6 +625,20 @@
     <span class="sval">{down.toFixed(2)}</span>
     <span class="dim shint">{model === 'follow' ? 'getting tenser, halfway there every'
       : 'at full tension, halves every'} {(Math.LN2 / down).toFixed(1)} s</span>
+  </div>
+  {/if}
+  {#if absolute}
+  <div class="sliders">
+    <span class="sname">Fit each visitor</span>
+    <input type="range" min="0" max="1" step="0.05" bind:value={fit}
+           on:change={() => tune({ fit })} />
+    <span class="sval">{fit.toFixed(2)}</span>
+    <span class="dim shint">{fit > 0
+      ? `the calm point moves ${Math.round(fit * 100)}% of the way to where each visitor sits in
+        their first 20 s, ${(fit * 0.2).toFixed(2)} at most: easier for whoever struggles, harder
+        for a natural`
+      : 'the same calm point for everybody'}{running && s.calm_point != null
+      ? ` — this visitor's is ${s.calm_point.toFixed(2)}` : ''}</span>
   </div>
   {/if}
   <div class="sliders">
