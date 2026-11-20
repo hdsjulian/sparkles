@@ -1105,9 +1105,13 @@ class Muse:
         msg = self.control_buf.strip()
         self.control_buf = ""
         try:
-            rc = json.loads(msg).get("rc")
+            reply = json.loads(msg)
         except ValueError:
-            rc = None
+            reply = {}
+        rc = reply.get("rc")
+        # its status on connect carries the battery, before telemetry has any
+        if isinstance(reply.get("bp"), (int, float)):
+            self.battery = float(reply["bp"])
         if rc not in (0, None):
             log.warning("headband rejected a command: %s", msg)
         elif msg == '{"rc":0}':

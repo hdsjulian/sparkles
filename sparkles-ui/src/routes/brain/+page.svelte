@@ -405,6 +405,9 @@
       <span class="dim">listening — the headband connects within about 15 s of being switched on</span>
     {:else if running}
       <span class="found">● connected</span>
+      <span class:bad={s.battery != null && s.battery < 20}
+            class:low={s.battery != null && s.battery >= 20 && s.battery < 40}
+            class:dim={s.battery == null || s.battery >= 40}>battery {s.battery != null ? `${Math.round(s.battery)}%` : '…'}</span>
       {#each Object.entries(channels) as [ch, uv]}
         <span class:bad={s.good ? !s.good.includes(ch) : (uv === null || uv < 5 || uv > 900)} class="dim">
           {ch} {uv === null ? '?' : Math.round(uv)}µV
@@ -433,7 +436,6 @@
     <span class:bad={running && contact < 2}>contact {contact}/4</span>
     {#if s.session}<span>{Math.round(s.session)}s</span>{/if}
     {#if s.bpm}<span>{pulse > 0 && s.worn ? '♥ ' : ''}{Math.round(s.bpm)} bpm</span>{/if}
-    {#if s.battery}<span>headband {Math.round(s.battery)}%</span>{/if}
   </div>
   {#if running && s.worn}
     <p class="hint">Pitch detection and the keyboard are kept off the lamps while the headband is on a head.</p>
@@ -749,6 +751,7 @@
   }
   .headband .found { color: #7ec699; }
   .headband .bad { color: #d98080; }
+  .headband .low { color: #d9a441; }
   .headband .dim { color: #777; }
   button.link {
     background: none; border: none; color: #6b9bd1;
