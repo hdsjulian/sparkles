@@ -627,19 +627,23 @@ void LedHandler::runDrift() {
     };
     plan();
 
-    // In the middle of the range, heading up or down at random, and every few
-    // seconds it decides again: a slow random walk that eases round each turn.
+    // Somewhere in the range, heading up or down at random, and every few seconds
+    // it decides again: a slow random walk that eases round each turn. Every lamp
+    // starts in its own place and each move goes at its own pace, 0.6-1.4 of the
+    // speed: started level and kept level, the lamps going one way moved as one.
+    auto randFloat = []() { return (float)(esp_random() & 0xFFFF) / 65535.0f; };
+    auto anyPace = [&]() { return 0.6f + 0.8f * randFloat(); };
     uint32_t now = millis();
-    float x = (lowest() + highest()) * 0.5f;
+    float x = lowest() + (highest() - lowest()) * randFloat();
     float velocity = 0.0f;           // brightness steps a second, right now
     float heading = either();
+    float pace = anyPace();
     uint32_t nextTurn = now + turnIn();
     float flicker = x;
     float level = 0.0f;              // 0 dark, 1 lit, eased through on the way
     uint8_t fromPalette = p.palette;
     uint32_t paletteAt = now - FADE_MS;
     uint32_t last = now;
-    auto randFloat = []() { return (float)(esp_random() & 0xFFFF) / 65535.0f; };
 
     while (true) {
         message_animation frame;
@@ -662,6 +666,7 @@ void LedHandler::runDrift() {
 
         if ((int32_t)(now - nextTurn) >= 0) {
             heading = either();
+            pace = anyPace();
             nextTurn = now + turnIn();
         }
         // at an end it comes round, and outside a range just narrowed it heads in
@@ -669,7 +674,7 @@ void LedHandler::runDrift() {
         else if (x <= lowest()) heading = 1.0f;
         const float dt = elapsed / 1000.0f;
         const float speed = p.speed > 0 ? p.speed : 5;
-        velocity += (heading * speed - velocity) * (1.0f - expf(-dt / TURN_S));
+        velocity += (heading * speed * pace - velocity) * (1.0f - expf(-dt / TURN_S));
         x += velocity * dt;
 
         bool dark = false;

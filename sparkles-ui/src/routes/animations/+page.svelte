@@ -435,8 +435,9 @@
       <span class="slider-val">{drift.turnMaxS}</span>
     </div>
     <p style="font-size:0.85rem;color:var(--color-text-muted);margin:0.25rem 0 0;">
-      Each lamp starts in the middle and drifts up or down at {drift.speed} step{drift.speed === 1 ? '' : 's'} a
-      second, easing round when it turns; every {drift.turnMinS}–{drift.turnMaxS} s it decides again at random.
+      Each lamp starts somewhere of its own and drifts up or down at about {drift.speed} step{drift.speed === 1 ? '' : 's'}
+      a second, each move a little faster or slower, easing round when it turns; every
+      {drift.turnMinS}–{drift.turnMaxS} s it decides again at random.
       The whole range takes about {Math.round(Math.abs(drift.max - drift.min) / Math.max(1, drift.speed))} s to cross.
       The colour follows the brightness along the palette.
     </p>
