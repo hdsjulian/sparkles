@@ -566,6 +566,10 @@ async def _start_animate():
         status = {}
     if status.get("status") is not True:
         _send({"cmd": "animate_toggle"})
+    elif time.monotonic() - bridge.waiting_at < 2.0:
+        # the loop runs, but the headband's waiting glow counts as music on the
+        # master and holds it back: the drift now, which the glow steps aside for
+        _send({"cmd": "drift"})
 
 
 @app.get("/commandAnimate")
@@ -2382,6 +2386,9 @@ _BRAIN_DEFAULTS = {"ppg": True, "anchor": 40.0, "start": 0.3, "up": 0.1, "down":
                    # each heartbeat's flare in the lamps, and how far ahead of
                    # the beat it is sent so it lands on it
                    "pulse": 0.0, "pulseLead": 0.2,
+                   # switched on, nobody wearing it: a slow blue pulse at this
+                   # share of maxValue, so the room tells waiting from worn
+                   "waitingGlow": 0.2,
                    # the page's two simple sliders, 0..1, these values in the middle
                    "simple": True, "ease": 0.5, "lively": 0.5,
                    # a USB dongle whenever one is plugged in, else the built-in
@@ -2447,6 +2454,9 @@ async def _brain_pump(proc):
         logger.warning("brain pump ended: %s", exc)
     finally:
         _brain_hold_music(False)
+        # muse_bridge says so itself when it can; killed, it cannot. The master
+        # only acts on it while the headband still has the lamps
+        bridge.send({"cmd": "headband_done"})
         bridge._dispatch({"event": "brain_status", "phase": "stopped", "settle": 0.0})
 
 
@@ -2454,6 +2464,8 @@ def _brain_hold_music(worn: bool):
     """While the headband is on a head the lamps are its: pitch detection and
     the keyboard are held off them. The pump ending, by Stop, the headband
     coming off or a crash, always hands them back."""
+    if worn:
+        bridge.waiting_held_until = 0.0     # the waiting glow is back for the next one
     if bridge.music_paused != worn:
         bridge.music_paused = worn
         logger.info("headband %s a head — pitch detection and keyboard %s",
@@ -2466,7 +2478,8 @@ async def _brain_spawn():
             "--anchor", str(s["anchor"]), "--start", str(s["start"]), "--up", str(s["up"]),
             "--down", str(s["down"]), "--reference", s["reference"], "--model", s["model"],
             "--calm", str(s["calm"]), "--range", str(s["range"]), "--fit", str(s["fit"]),
-            "--pulse", str(s["pulse"]), "--pulse-lead", str(s["pulseLead"])]
+            "--pulse", str(s["pulse"]), "--pulse-lead", str(s["pulseLead"]),
+            "--waiting-glow", str(s["waitingGlow"])]
     if s["ppg"]:
         muse.append("--ppg")
     if s.get("adapter"):
@@ -2563,8 +2576,8 @@ async def brain_start(
 
 @app.post("/brain/stop")
 async def brain_stop():
-    """Stop listening, and stay stopped through restarts. The lamps are not
-    sent anything: without frames they fade out on their own."""
+    """Stop listening, and stay stopped through restarts. The lamps go back to
+    what played before the headband: the pump's end says headband_done."""
     _brain_config["listening"] = False
     _brain_save()
     task = _brain["task"]
@@ -2657,6 +2670,7 @@ async def brain_tune(
     fit: float | None = Query(default=None, ge=0.0, le=1.0),
     pulse: float | None = Query(default=None, ge=0.0, le=1.0),
     pulseLead: float | None = Query(default=None, ge=0.0, le=1.0),
+    waitingGlow: float | None = Query(default=None, ge=0.0, le=1.0),
     model: str | None = Query(default=None, pattern="^(follow|build)$"),
     reference: str | None = Query(default=None, pattern="^(absolute|arrival)$"),
     simple: bool | None = Query(default=None),
@@ -2670,6 +2684,7 @@ async def brain_tune(
     changed = {name: value for name, value in (("start", start), ("up", up), ("down", down),
                                                ("calm", calm), ("range", span), ("fit", fit),
                                                ("pulse", pulse), ("pulseLead", pulseLead),
+                                               ("waitingGlow", waitingGlow),
                                                ("model", model), ("reference", reference),
                                                ("simple", simple), ("ease", ease),
                                                ("lively", lively))
@@ -2678,7 +2693,7 @@ async def brain_tune(
     _brain_save()
     if not _brain_running():
         return _ok("saved")
-    names = {"pulseLead": "pulse_lead"}      # the page's names to muse.py's
+    names = {"pulseLead": "pulse_lead", "waitingGlow": "waiting_glow"}   # the page's names to muse.py's
     lines = "".join(f"set {names.get(name, name)} {value}\n" for name, value in changed.items()
                     if name not in ("simple", "ease", "lively"))
     try:

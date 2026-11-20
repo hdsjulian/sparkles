@@ -57,7 +57,8 @@ unsigned long lastTick = 0;
 
 #define SLEEP_BROADCAST_INTERVAL_MS 1000
 #define SLEEP_BROADCAST_DURATION_MS (5 * 60 * 1000)  // 5 minutes in ms
-#define MIDI_IDLE_ANIMATION_MS (5 * 60 * 1000)  // 5 minutes of no singing, MIDI or headband before the animation comes back
+#define MIDI_IDLE_ANIMATION_MS (5 * 60 * 1000)  // 5 minutes of no singing or MIDI before the animation comes back
+#define HEADBAND_IDLE_MS 3000   // the headband's frames stopped without a headband_done; past MUSIC_HOLD_MS
 
 #ifdef EMERGENCY_BREATH
 // emergency-master: no pi. The breath runs in waves on its own, in the candle's
@@ -98,6 +99,20 @@ static void startEmergencyBreath() {
 // started again by that idle timeout: singing, MIDI and the headband each take
 // the lamps over and leave them dark. Empty: the drift, or nothing after a Stop.
 static char lastAmbientCmd[512] = "";
+// The headband's frames take the lamps like music, but only while they come: the
+// time of its last one, matched against lastMidiTime to tell it from singing, and
+// whether it was the waiting glow of a headband nobody wears.
+static unsigned long long headbandAt = 0;
+static bool headbandWaiting = false;
+
+// the website's own animations, which go ahead of that waiting glow
+static bool isLampCommand(const char* cmd) {
+    static const char* const cmds[] = {"breath", "hearth", "bioluminescence", "candle_all",
+        "set_darkroom_params", "drift", "animate_toggle", "blink", "blink_all",
+        "blink_battery_all", "strobe_all"};
+    for (const char* c : cmds) if (strcmp(cmd, c) == 0) return true;
+    return false;
+}
 
 static TaskHandle_t sleepBroadcastTaskHandle = NULL;
 static TaskHandle_t sleepTestTaskHandle = NULL;
@@ -386,6 +401,27 @@ static void emitAddressList() {
     serialSendDoc(summary);
 }
 
+static void handleSerialCommand(const char* line);
+
+// The music is over: the last ambient again, or the idle loop and with it the drift
+static void resumeAfterMusic(const char* why) {
+    msgHandler.setLastMidiTime(0);
+    headbandAt = 0;
+    if (lastAmbientCmd[0]) {
+        LOG_I("MSG", "%s, starting the last animation again", why);
+        char line[sizeof(lastAmbientCmd)];
+        strlcpy(line, lastAmbientCmd, sizeof(line));   // the command stores itself again
+        handleSerialCommand(line);
+        JsonDocument r;   // so the pi's log shows it happened
+        r["event"] = "idle_restart";
+        r["line"]  = line;
+        serialSendDoc(r);
+    } else {
+        ESP_LOGI("MSG", "%s, resuming the idle animation", why);
+        msgHandler.resumeAnimationLoop();
+    }
+}
+
 static void handleSerialCommand(const char* line) {
     JsonDocument doc;
     DeserializationError err = deserializeJson(doc, line);
@@ -405,6 +441,13 @@ static void handleSerialCommand(const char* line) {
             lastAmbientCmd[0] = '\0';
             prefs.remove("ambient");
         }
+    }
+
+    // the pi holds the waiting glow back for these, and its frames stop counting
+    // as music, or handleSend would drop the animation for them
+    if (headbandWaiting && headbandAt != 0 && msgHandler.getLastMidiTime() == headbandAt && isLampCommand(cmd)) {
+        msgHandler.setLastMidiTime(0);
+        headbandAt = 0;
     }
 
     if (strcmp(cmd, "set_log_level") == 0) {
@@ -983,7 +1026,18 @@ static void handleSerialCommand(const char* line) {
             msgHandler.sendReach(anim.animationParams.backgroundShimmer.value);
         }
         msgHandler.sendAnimation(anim, -1);     // direct broadcast (latency-sensitive fast path)
-        msgHandler.setLastMidiTime(millis());   // keep the idle animation loop suppressed
+        const unsigned long long now = millis();
+        msgHandler.setLastMidiTime(now);        // keep the idle animation loop suppressed
+        const int muse = doc["muse"] | 0;   // 1 worn, 2 the waiting glow
+        if (muse) {
+            headbandAt = now;
+            headbandWaiting = muse == 2;
+        }
+
+    } else if (strcmp(cmd, "headband_done") == 0) {
+        // the headband stopped sending: unless someone sang since, straight back
+        // to what played before it, not five minutes of dark
+        if (headbandAt != 0 && msgHandler.getLastMidiTime() == headbandAt) resumeAfterMusic("The headband is done");
 
     } else if (strcmp(cmd, "aubio_midi") == 0) {
         message_animation anim;
@@ -1416,6 +1470,11 @@ void loop()
         }
     }
 
+    // a pi that went quiet without a headband_done: the headband hands back anyway
+    if (headbandAt != 0 && msgHandler.getLastMidiTime() == headbandAt && millis() - headbandAt > HEADBAND_IDLE_MS) {
+        resumeAfterMusic("The headband went quiet");
+    }
+
     if (lastTick + 5000 < millis()) {
         lastTick = millis();
 
@@ -1477,20 +1536,7 @@ void loop()
         }
 
         if (millis() - msgHandler.getLastMidiTime() > MIDI_IDLE_ANIMATION_MS && msgHandler.getLastMidiTime() > 0) {
-            msgHandler.setLastMidiTime(0);
-            if (lastAmbientCmd[0]) {
-                LOG_I("MSG", "Nothing played for %d minutes, starting the last animation again", MIDI_IDLE_ANIMATION_MS / 60000);
-                char line[sizeof(lastAmbientCmd)];
-                strlcpy(line, lastAmbientCmd, sizeof(line));   // the command stores itself again
-                handleSerialCommand(line);
-                JsonDocument r;   // so the pi's log shows it happened
-                r["event"] = "idle_restart";
-                r["line"]  = line;
-                serialSendDoc(r);
-            } else {
-                ESP_LOGI("MSG", "No MIDI message for %d minutes, resuming the idle animation", MIDI_IDLE_ANIMATION_MS / 60000);
-                msgHandler.resumeAnimationLoop();
-            }
+            resumeAfterMusic("Nothing played for 5 minutes");
         }
     }
 

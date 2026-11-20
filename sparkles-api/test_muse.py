@@ -16,6 +16,7 @@ import io
 import json
 import math
 import os
+import queue
 import signal
 import socket
 import subprocess
@@ -1222,29 +1223,54 @@ def bridge_holds():
     threading.Thread(target=lambda: [out.append((time.time(), json.loads(l))) for l in p.stdout],
                      daemon=True).start()
 
-    def feed(worn, secs):
+    def feed(worn, secs, **extra):
         t0 = time.time()
         while time.time() - t0 < secs:
             p.stdin.write(json.dumps({"worn": worn, "settle": 0.5, "phase": "live",
-                                      "contact": 4 if worn else 0}) + "\n")
+                                      "contact": 4 if worn else 0, **extra}) + "\n")
             p.stdin.flush()
             time.sleep(0.1)
         return t0
 
-    lying = feed(False, 1.0)
+    lying = feed(False, 2.0)
     worn = feed(True, 1.0)
     off = feed(False, 1.5)
+    dark = feed(False, 1.0, waiting_glow=0)
+    again = feed(False, 1.0)
+    gone = time.time()
+    time.sleep(2.8)
     p.stdin.close()
     p.wait(timeout=5)
-    shimmer = [t for t, f in out if f.get("cmd") == "aubio_shimmer"]
+    shimmer = [(t, f) for t, f in out if f.get("cmd") == "aubio_shimmer"]
+    done = [t for t, f in out if f.get("cmd") == "headband_done"]
     told = [t for t, f in out if f.get("event") == "brain_status" and f.get("worn")]
-    check("lying around, nothing is sent to the lamps",
-          not any(lying <= t < worn for t in shimmer), len(shimmer))
-    check("worn, the lamps are driven", any(worn <= t < off for t in shimmer))
+    glow = [f["value"] for t, f in shimmer if lying <= t < worn]
+    check("switched on and lying around, only the waiting glow is sent",
+          glow and all(f.get("waiting") for t, f in shimmer if lying <= t < worn), len(glow))
+    check("at a fifth of max straight away, no dark gap after the drift",
+          glow and 40 * (1 - muse_bridge.WAITING_DEPTH) - 1 <= glow[0] <= 40, glow[:3])
+    check("worn, the lamps are driven by the headband",
+          any(not f.get("waiting") for t, f in shimmer if worn <= t < off))
     check("and main.py hears of it at once, not on the next tick",
           told and told[0] - worn < 0.4, f"{(told[0] - worn) if told else None}")
-    check("taken off, the frames stop and the lamps fade by themselves",
-          not any(t > off + 0.3 for t in shimmer))
+    check("taken off, the waiting glow comes back",
+          all(f.get("waiting") for t, f in shimmer if off + 0.3 < t < dark)
+          and any(off + 0.3 < t < dark for t, f in shimmer))
+    check("a waiting glow of 0 leaves them dark",
+          not any(dark + 0.3 < t < again for t, f in shimmer))
+    check("switched off, the frames stop",
+          not any(t > gone + muse_bridge.CONNECTED_FOR + 0.3 for t, f in shimmer))
+    check("and the master is told at once, to hand the lamps back",
+          any(gone < t < gone + muse_bridge.CONNECTED_FOR + 0.4 for t in done), done)
+    check("as it is when taken off with no waiting glow", any(dark < t < again for t in done), done)
+    check("but not when it goes on or comes off a head with the glow on",
+          not any(lying <= t < dark for t in done), done)
+
+    # the pulse itself: slow, and only a slight dip
+    lo = 1.0 - muse_bridge.WAITING_DEPTH
+    check("the glow pulses slightly, every few seconds",
+          0.5 <= lo < 0.8 and 3.0 <= muse_bridge.WAITING_PERIOD <= 8.0,
+          (lo, muse_bridge.WAITING_PERIOD))
 
 
 def music_gate():
@@ -1304,6 +1330,44 @@ def music_gate():
     check("the microphone's shimmer is coloured as before",
           (frames[3]["hue"], frames[3]["saturation"]) == (base, sat), frames[3])
     check("tone never reaches the master", not any("tone" in f for f in frames), frames)
+
+    # switched on with nobody wearing it: blue, behind music and animations
+    b._send_queue, b._append_log = queue.Queue(), lambda *a: None
+    b._music_at, b.waiting_held_until = 0.0, 0.0
+    sent.clear()
+    muse_c, aubio = client(b'{"hello": "muse"}\n'), client()
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 40, "waiting": True})
+    glow = [json.loads(x) for x in sent]
+    check("the waiting glow is blue",
+          glow and (glow[0]["hue"], glow[0]["saturation"]) == serial_bridge.WAITING_COLOR
+          and "waiting" not in glow[0], glow)
+    check("and marked for the master as the waiting glow", glow and glow[0].get("muse") == 2, glow)
+    sent.clear()
+    say(aubio, {"cmd": "aubio_shimmer", "value": 100, "scale": 0.0})
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 40, "waiting": True})
+    check("singing has the lamps before it", len(sent) == 1 and '"value": 100' in sent[0], sent)
+    b._music_at = time.monotonic() - serial_bridge.WAITING_YIELD - 0.1
+    b.send({"cmd": "hearth"})
+    sent.clear()
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 40, "waiting": True})
+    check("a hearth from the website has them too", not sent, sent)
+    b.send({"cmd": "animation_off"})
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 40, "waiting": True})
+    check("and after a Stop the glow is back", len(sent) == 1, sent)
+    b.send({"cmd": "blink_all"})
+    check("a blink holds it only long enough to play out",
+          0 < b.waiting_held_until - time.monotonic() <= serial_bridge.WAITING_TIMED_S)
+    sent.clear()
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 100, "tone": 0.0})
+    check("the headband on a head is never held back", len(sent) == 1, sent)
+    check("and is marked as worn", sent and json.loads(sent[0]).get("muse") == 1, sent)
+    sent.clear()
+    say(aubio, {"cmd": "aubio_shimmer", "value": 100, "scale": 0.0})
+    say(muse_c, {"cmd": "headband_done"})
+    check("the microphone's frames are not the headband's", "muse" not in json.loads(sent[0]), sent)
+    check("headband_done reaches the master", sent[-1:] == ['{"cmd": "headband_done"}'], sent)
+    muse_c.close()
+    aubio.close()
 
 
 if __name__ == "__main__":

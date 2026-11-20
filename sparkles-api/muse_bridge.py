@@ -16,9 +16,12 @@ timed to land on the beat (see Heartbeat).
 
 The mapping is kept dumb on purpose: on a head the lamps shimmer at --min-value
 (about 5%) plus settle's share of the way to --max-value. The lamps are only
-the headband's while someone wears it. Off a head this bridge sends nothing at
-all, the lamps fade out by themselves within half a second, and pitch
-detection and the keyboard have them as if the headband were not there. While
+the headband's while someone wears it. Switched on but off a head, it sends a
+slow blue pulse instead, so the room shows the headband waiting rather than
+worn; serial_bridge lets singing, the keyboard and the website's animations go
+ahead of it. Switched off or out of range this bridge stops sending and says
+headband_done, and the master goes straight back to what played before, the
+drift as a rule, rather than waiting out the music's five idle minutes. While
 it is worn they are held off the lamps instead (main.py tells serial_bridge,
 which lets only this bridge's frames through).
 
@@ -36,9 +39,9 @@ shows up there before the connection actually dies. Other modes:
     python muse.py --json --ppg | python muse_bridge.py           # quiet
     python muse.py --json | python muse_bridge.py --dry-run       # no lamps
 
-Stopping just stops the frames. animation_off is not sent: it switches the
-master's idle animations off until someone starts them again, while silence
-brings them back on their own after a few minutes, as when the music stops.
+Stopping says headband_done, never animation_off: that switches the master's
+idle animations off until someone starts them again, while headband_done hands
+the lamps straight back to them.
 """
 
 import argparse
@@ -61,6 +64,9 @@ RETRY_DELAY = 3.0
 RESEND_AFTER = 0.25   # force a frame this often even when nothing has changed
 HOLD_THROUGH = 3.0    # seconds without frames before the lamps are let go
 RECONNECT_HOLD = 30.0 # ...unless the link dropped on a head: held this long
+CONNECTED_FOR = 2.0   # frames this recent: the headband is switched on and linked
+WAITING_PERIOD = 5.0  # seconds, the waiting glow's slow pulse
+WAITING_DEPTH = 0.35  # how far it dips, a share of its brightness
 
 parser = argparse.ArgumentParser(description="Muse settling score → Sparkles lamps")
 parser.add_argument("--sock",       default=os.environ.get("SPARKLES_MUSIC_SOCK", "/tmp/music.sock"),
@@ -79,6 +85,10 @@ parser.add_argument("--pulse",      type=float, default=0.0,
                          "(default 0, none); a running muse.py's frames carry the live value")
 parser.add_argument("--pulse-lead", type=float, default=0.2,
                     help="Seconds ahead of each expected beat the flare is sent (default 0.2)")
+parser.add_argument("--waiting-glow", type=float, default=0.2,
+                    help="Switched on, nobody wearing it: a slow blue pulse at this share of "
+                         "--max-value (default 0.2, 0 dark); a running muse.py's frames "
+                         "carry the live value")
 parser.add_argument("--diag",       action="store_true",
                     help="Print a full diagnostic line per second on STDERR, while "
                          "still driving the lamps — for running this by hand")
@@ -279,6 +289,7 @@ def main():
     last_status = 0.0
     was_holding = False
     heartbeat = Heartbeat()
+    was_sending = False
 
     while running:
         next_at += period
@@ -315,7 +326,32 @@ def main():
         # below the calm point, white above it
         frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, shown)))),
                  "tone": round(max(-1.0, min(1.0, tone)), 2)}
-        if holding and (frame != last_frame or now - last_sent > RESEND_AFTER):
+
+        # switched on, nobody wearing it: a slow blue pulse, which serial_bridge
+        # colours and holds back while music or an animation has the lamps
+        seen = s.get("_seen")
+        glow = float(s.get("waiting_glow", args.waiting_glow) or 0.0)
+        waiting = (not holding and glow > 0 and seen is not None
+                   and now - seen < CONNECTED_FOR)
+        if waiting:
+            # at full straight away: the drift it takes over from has no dark gap
+            dip = WAITING_DEPTH * 0.5 * (1.0 - math.cos(2.0 * math.pi * now / WAITING_PERIOD))
+            glowing = glow * args.max_value * (1.0 - dip)
+            frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, glowing)))),
+                     "waiting": True}
+
+        # switched off, or taken off with no waiting glow: the master hands the
+        # lamps back at once instead of after the music's idle minutes
+        sending = holding or waiting
+        if was_sending and not sending:
+            done = {"cmd": "headband_done"}
+            _send(done)
+            last_frame = None
+            if args.dry_run:
+                print(json.dumps(done), flush=True)
+        was_sending = sending
+
+        if sending and (frame != last_frame or now - last_sent > RESEND_AFTER):
             _send(frame)
             last_frame = frame
             last_sent = now
@@ -342,6 +378,7 @@ def main():
                     "good":    s.get("good", []),
                     # worn here means the lamps are the headband's right now
                     "worn":    holding,
+                    "waiting": waiting,
                     "bpm":     s.get("bpm"),
                     "pulse":   pulse,
                     "ibi":     s.get("ibi"),
@@ -349,7 +386,7 @@ def main():
                     # what settle is made of, so the page can show why it moves
                     "evidence": s.get("evidence"),
                     "calm_point": s.get("calm_point"),
-                    "tone":    frame["tone"],
+                    "tone":    frame.get("tone", tone),
                     "scores":  s.get("scores", {}),
                     # a guided test under way, and the last one's result
                     "recording": s.get("recording"),
@@ -394,6 +431,10 @@ def main():
                          settle, frame["value"], s.get("phase", "waiting"),
                          s.get("contact", 0))
 
+    if was_sending:
+        _send({"cmd": "headband_done"})
+        if args.dry_run:
+            print(json.dumps({"cmd": "headband_done"}), flush=True)
     log.info("input ended")
 
 

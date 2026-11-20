@@ -242,6 +242,11 @@ parser.add_argument("--pulse",    type=float, default=0.0,
 parser.add_argument("--pulse-lead", type=float, default=0.2,
                     help="Seconds ahead of each expected beat the flare is sent, so "
                          "it lands on the beat through the lamps' delay (default 0.2)")
+parser.add_argument("--waiting-glow", type=float, default=0.2,
+                    help="While the headband is switched on and nobody wears it, the "
+                         "lamps pulse a slow blue at this share of the bridge's full "
+                         "brightness, so it can be told from worn; 0 leaves them dark "
+                         "(default 0.2)")
 parser.add_argument("--weights",  default=None,
                     help="How much each signal counts, e.g. alpha=2,beta=1,theta=0,"
                          "bpm=1,still=1,emg=1 (default: those, the Balanced preset)")
@@ -1207,8 +1212,9 @@ class Muse:
                 self.settle.reset()
                 if value == "absolute":
                     self.settle.level = level
-        elif name in ("start", "up", "down", "calm", "range", "fit", "pulse", "pulse_lead"):
-            if name in ("fit", "pulse", "pulse_lead"):
+        elif name in ("start", "up", "down", "calm", "range", "fit", "pulse", "pulse_lead",
+                      "waiting_glow"):
+            if name in ("fit", "pulse", "pulse_lead", "waiting_glow"):
                 value = max(0.0, min(1.0, value))
             setattr(args, name, value)
             log.info("%s set to %.2f", name, value)
@@ -1452,6 +1458,7 @@ class Muse:
             "ibi": None if self.ibi is None else round(self.ibi, 3),
             "pulse": args.pulse,
             "pulse_lead": args.pulse_lead,
+            "waiting_glow": args.waiting_glow,
         }
         if bpm:
             out["bpm"] = round(bpm, 1)

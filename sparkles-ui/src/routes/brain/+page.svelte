@@ -44,19 +44,21 @@
   // sent so it lands on it through the lamps' delay
   let pulse = 0;
   let pulseLead = 0.2;
+  // switched on, nobody wearing it: a slow blue pulse at this share of max
+  let waitingGlow = 0.2;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
     if (saved) ({ anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
-                  simple, ease, lively, pulse, pulseLead } =
+                  simple, ease, lively, pulse, pulseLead, waitingGlow } =
       { anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
-        simple, ease, lively, pulse, pulseLead, ...saved });
+        simple, ease, lively, pulse, pulseLead, waitingGlow, ...saved });
   } catch { /* no storage here — defaults are fine */ }
 
   function save() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(
         { anchor, reference, wornValue, maxValue, ppg, model, calm, range, fit, startLevel, up, down,
-          simple, ease, lively, pulse, pulseLead }));
+          simple, ease, lively, pulse, pulseLead, waitingGlow }));
     } catch { /* not persisted, still works */ }
   }
 
@@ -118,6 +120,7 @@
   }
 
   $: startLamp = Math.round(wornValue + (maxValue - wornValue) * startLevel);
+  $: waitingLamp = Math.round(waitingGlow * maxValue);
 
   // last few minutes of evidence and settle, for the tuning chart
   const HISTORY_S = 180;
@@ -226,7 +229,8 @@
   $: statusText = !running ? 'not listening'
     : !connected ? (s.worn ? 'link lost — reconnecting, the lamps hold'
                            : 'listening — no headband connected (switched off, or reconnecting)')
-    : !s.worn ? 'headband on, nobody wearing it — the microphone has the lamps'
+    : !s.worn ? (s.waiting ? 'headband on, nobody wearing it — the lamps pulse blue, unless music or an animation has them'
+                           : 'headband on, nobody wearing it — the microphone has the lamps')
     : contact < 2 ? `only ${contact}/4 electrodes — adjust the fit`
     : (phaseText[phase] ?? phase);
 
@@ -253,6 +257,7 @@
         calm = p.calm ?? calm; range = p.range ?? range; fit = p.fit ?? fit;
         simple = p.simple ?? simple; ease = p.ease ?? ease; lively = p.lively ?? lively;
         pulse = p.pulse ?? pulse; pulseLead = p.pulseLead ?? pulseLead;
+        waitingGlow = p.waitingGlow ?? waitingGlow;
         if (p.weights) weights = { ...weights, ...p.weights };
         synced = true;
       }
@@ -658,6 +663,16 @@
         land on it through the lamps' delay — more if the light comes late, less if early</span>
     {/if}
   </div>
+  <div class="sliders">
+    <span class="sname">Waiting glow</span>
+    <input type="range" min="0" max="0.6" step="0.02" bind:value={waitingGlow}
+           on:change={() => tune({ waitingGlow })} />
+    <span class="sval">{waitingGlow.toFixed(2)}</span>
+    <span class="dim shint">{waitingGlow > 0
+      ? `switched on with nobody wearing it, the lamps pulse slowly blue up to ${waitingLamp}/255 —
+        singing, the keyboard and animations go first`
+      : 'switched on with nobody wearing it, the lamps stay dark'}</span>
+  </div>
   {#if model === 'follow'}
     <p class="hint">The lamps sit at a brightness and colour that match how calm
       you are right now, and glide there: a little calmer, a little brighter
@@ -704,7 +719,7 @@
   <label>Baseline window <input type="number" bind:value={anchor} min="5" max="300" /> s
     <span class="dim">against their arrival only</span></label>
   <label>Brightness on a head <input type="number" bind:value={wornValue} min="0" max="254" />
-    <span class="dim">the lamp at settle 0 — 13 is about 5%, off a head is dark</span></label>
+    <span class="dim">the lamp at settle 0 — 13 is about 5%; off a head, see Waiting glow</span></label>
   <label>Max brightness <input type="number" bind:value={maxValue} min="1" max="255" /></label>
   <label class="check"><input type="checkbox" bind:checked={ppg} /> Heart rate (PPG)</label>
   <p class="hint">Locked while listening — stop, change, then start again.</p>

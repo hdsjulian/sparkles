@@ -83,6 +83,17 @@ _MIDI_PARAMS_PATH = os.environ.get("SPARKLES_MIDI_PARAMS", "/home/julian/sparkle
 # master keeps them in its prefs too, this is pushed on connect so the two agree
 _DRIFT_PATH = os.environ.get("SPARKLES_DRIFT", "/home/julian/sparkles/sparkles-api/drift.json")
 DRIFT_DEFAULTS = {"min": 20, "max": 110, "glowS": 60, "restS": 30, "palette": 0}
+# The headband switched on with nobody wearing it: muse_bridge's slow pulse is
+# coloured this blue, FastLED hue and saturation, which it never shows on a head.
+# Singing or the keyboard have the lamps before it, for WAITING_YIELD s after
+# their last frame; the website's animations until a Stop or the headband is
+# next worn, the timed ones for long enough to play out.
+WAITING_COLOR = (160, 210)
+WAITING_YIELD = 3.0
+WAITING_LASTING = {"breath", "hearth", "bioluminescence", "candle_all", "set_darkroom_params",
+                   "drift", "animate_toggle"}
+WAITING_TIMED = {"blink", "blink_all", "blink_battery_all", "strobe_all"}
+WAITING_TIMED_S = 15.0
 
 
 def sound_speed(temp_c: float) -> float:
@@ -164,6 +175,12 @@ class HealthMonitor:
 
 
 class SerialBridge:
+    # the waiting glow: when it last got through, when music was last heard,
+    # and until when the website's animations hold it back
+    waiting_at = 0.0
+    waiting_held_until = 0.0
+    _music_at = 0.0
+
     def __init__(self, port: str = _DEFAULT_PORT, baud: int = _BAUD):
         self._port = port
         self._baud = baud
@@ -301,7 +318,11 @@ class SerialBridge:
                     # does not replay a backlog of notes
                     if self.music_paused and source != "muse":
                         continue
-                    self.send_line(self._stamp_music_colors(line, source))
+                    if source != "muse":
+                        self._music_at = time.monotonic()
+                    line = self._stamp_music_colors(line, source)
+                    if line:
+                        self.send_line(line)
         except Exception:
             pass
         finally:
@@ -523,11 +544,20 @@ class SerialBridge:
             self._push_pi_clock()
 
     def _stamp_music_colors(self, line: str, source: str | None = None) -> str:
-        """Inject the configured hue/saturation so clients always render the current color."""
+        """Inject the configured hue/saturation so clients always render the current color.
+        None for a waiting glow that music or an animation has the lamps over."""
         try:
             msg = json.loads(line)
             cmd = msg.get("cmd")
-            if cmd == "aubio_shimmer" and source == "muse":
+            if cmd == "aubio_shimmer" and source == "muse" and msg.pop("waiting", False):
+                # switched on, nobody wearing it: blue, behind music and animations
+                now = time.monotonic()
+                if now - self._music_at < WAITING_YIELD or now < self.waiting_held_until:
+                    return None
+                self.waiting_at = now
+                msg["hue"], msg["saturation"] = WAITING_COLOR
+                msg["muse"] = 2     # the master hands back the moment these stop
+            elif cmd == "aubio_shimmer" and source == "muse":
                 # the headband's calm: the shimmer colour at the calm point,
                 # redder as the lamps sink below it, whiter as they rise above
                 c = self.colors["shimmer"]
@@ -535,6 +565,7 @@ class SerialBridge:
                 base = int(c["hue"]) * 255 // 360
                 msg["hue"] = int(round(base * (1.0 + min(tone, 0.0))))
                 msg["saturation"] = int(round(int(c["saturation"]) * (1.0 - max(tone, 0.0))))
+                msg["muse"] = 1
             elif cmd == "aubio_shimmer":
                 # config is the base color, aubio's pitch position (scale 0..1) rides
                 # on top: higher pitch pulls slightly redder and towards white — same
@@ -660,6 +691,13 @@ class SerialBridge:
 
     def send(self, payload: dict):
         """Enqueue a command for the reader thread to write — never blocks the event loop."""
+        cmd = payload.get("cmd") if isinstance(payload, dict) else None
+        if cmd in WAITING_LASTING:
+            self.waiting_held_until = float("inf")
+        elif cmd in WAITING_TIMED:
+            self.waiting_held_until = max(self.waiting_held_until, time.monotonic() + WAITING_TIMED_S)
+        elif cmd == "animation_off":
+            self.waiting_held_until = 0.0
         try:
             line = json.dumps(payload) + "\n"
             self._send_queue.put_nowait(line)
