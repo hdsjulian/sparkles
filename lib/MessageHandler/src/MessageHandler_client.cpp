@@ -385,8 +385,9 @@ void MessageHandler::handleSleepWakeup(message_data incomingData) {
     vTaskDelay(1000/portTICK_PERIOD_MS);
     ledInstance->blink(esp_timer_get_time(), 100, 4, 160, 255, 127);
     vTaskDelay(1000/portTICK_PERIOD_MS);
-    message_animation animationMessage = ledInstance->createAnimation(OFF);
-    ledInstance->pushToAnimationQueue(animationMessage);
+    // nothing plays across a nap, and nothing heard in a listen window starts:
+    // the master still sends singing and MIDI frames while it broadcasts sleep
+    ledInstance->pauseAnimations();
 
     // Sleep in chunks, fully passive in between: the master rebroadcasts sleep at
     // 1 Hz all night and a zero-duration wake sentinel for minutes each morning.
@@ -440,7 +441,7 @@ void MessageHandler::handleSleepWakeup(message_data incomingData) {
         xQueueReset(receiveQueue); // drop whatever queued up during the listen window
     }
 
-    ledInstance->resetLedTask();
+    ledInstance->resumeAnimations();
     ledInstance->blink(esp_timer_get_time(), 150, 2, 160, 255, 127);
     vTaskDelay(1000 / portTICK_PERIOD_MS);
     // stagger the announce by MAC so a large fleet doesn't stampede the master
@@ -726,7 +727,11 @@ void MessageHandler::runBatterySync() {
                 setAdminPresent(0);
                 // Repeat candlelight with 10 s cooldown as long as maintenance mode stays active
                 do {
-                    ledInstance->candleLight(30ULL * 1000000ULL, 30, 80, 30);
+                    // through the queue, the ledTask is the only one at the leds. 30 s,
+                    // the duration is in ms: 30 * 1000000 made each pulse last hours
+                    message_animation candle = ledInstance->createCandle(0, 30000, 30, 80, 30);
+                    ledInstance->pushToAnimationQueue(candle);
+                    vTaskDelay(30000 / portTICK_PERIOD_MS);
                     vTaskDelay(10000 / portTICK_PERIOD_MS); // 10 s dark cooldown between pulses
 
                     // Refresh admin-present: ask master again each cycle

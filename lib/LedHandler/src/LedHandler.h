@@ -85,24 +85,20 @@ public:
     void batteryBlink(float batteryPercentage);
     void stopAnimationTask();
     void turnOff();
-    void candleLight(unsigned long long duration, float hue, float saturation, float value);
     void resetLedTask();
-    bool isTimedAnimation(animationEnum type);
+    void pauseAnimations();
+    void resumeAnimations();
 private:
     LedHandler();
     LedHandler(const LedHandler&) = delete;
     LedHandler& operator=(const LedHandler&) = delete;
     static void ledTaskWrapper(void *pvParameters);
-    static void runMidiWrapper(void *pvParameters);
-    static void runBlinkWrapper(void *pvParameters);
-    static void runStrobeWrapper(void *pvParameters);
-    static void runSyncAsyncBlinkWrapper(void *pvParameters);
-    static void runBackgroundShimmerWrapper(void *pvParameters);
-    static void runCandleWrapper(void *pvParameters);
-    static void runBreathWrapper(void *pvParameters);
-    static void runBioluminescenceWrapper(void *pvParameters);
-    static void runHearthWrapper(void *pvParameters);
     void ledTask();
+    bool overridden(uint32_t ms, message_animation* frame = nullptr, bool* gotFrame = nullptr);
+    bool takeSustain(message_animation& animation);
+    void addMidiNote(message_animation& animation);
+    void clearMidiNotes();
+    bool candleLight(unsigned long long duration, float hue, float saturation, float value);
     void runMidi();
     void runBlink();
     void runStrobe();
@@ -129,7 +125,6 @@ private:
     static int getDecayTime(int midiNote, int velocity);
     static int getMidiNoteFromPosition(int position);
     TickType_t microsToTicks(unsigned long long micros);
-    void handleQueue(message_animation& animationData, int currentPosition);
     int numDevices;
     long long timerOffset;
     int mode;
@@ -160,13 +155,15 @@ private:
     bool useDistanceSwitch = false;
     int distanceMode = 0;
     SemaphoreHandle_t configMutex;
-    QueueHandle_t ledQueue, backgroundShimmerQueue;
+    QueueHandle_t ledQueue;
     message_animation animation;
     midiNoteTable midiNoteTableArray[OCTAVESONKEYBOARD];
     midiNoteTable micNoteTableArray[OCTAVESONKEYBOARD];
     SemaphoreHandle_t midiNoteTableMutex; 
     animationEnum currentAnimation = OFF;
-    TaskHandle_t midiTaskHandle, animationTaskHandle;
+    TaskHandle_t ledTaskHandle = NULL;
+    volatile bool pauseRequested = false; // set by pauseAnimations, the ledTask acts on it
+    volatile bool paused = false;
     message_midi_params midiParams;
 };
 

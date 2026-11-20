@@ -93,21 +93,14 @@ message_animation LedHandler::createSyncAsyncBlinkRandom() {
 
 }
 
+// An OFF through the queue like any other animation: only the ledTask touches the leds
 void LedHandler::stopAnimationTask() {
-    if (animationTaskHandle != NULL) {
-        vTaskDelete(animationTaskHandle);
-        animationTaskHandle = NULL;
-    }
-    setCurrentAnimation(OFF);
+    message_animation off = createAnimation(OFF);
+    pushToAnimationQueue(off);
 }
 
 void LedHandler::turnOff() {
-    ledsOff();
-    setCurrentAnimation(OFF);
-    if (animationTaskHandle != NULL) {
-        vTaskDelete(animationTaskHandle);
-        animationTaskHandle = NULL;
-    }
+    stopAnimationTask();
 }
 
 void LedHandler::blink(unsigned long long startTime, unsigned long long duration, int repetitions, int hue, int saturation, int brightness) {
@@ -181,14 +174,5 @@ void LedHandler::resetMicrosUntilEnd() {
         xSemaphoreGive(configMutex);
     }
     else {
-    }
-}
-
-bool LedHandler::isTimedAnimation(animationEnum type) {
-    if (type == STROBE || type == SYNC_ASYNC_BLINK || type == BLINK || type == BATTERY_BLINK) {
-        return true;
-    }
-    else {
-        return false;
     }
 }

@@ -10,11 +10,6 @@ LedHandler::LedHandler()
     ledQueue = xQueueCreate(512, sizeof(message_animation)); // Ensure the queue is created
     if (ledQueue == NULL) {
     }
-    // Create background shimmer queue to receive continuous updates
-    backgroundShimmerQueue = xQueueCreate(100, sizeof(message_animation));
-    if (backgroundShimmerQueue == NULL) {
-        ESP_LOGE("LED", "Failed to create backgroundShimmerQueue");
-    }
     midiNoteTableMutex = xSemaphoreCreateMutex();
     if (midiNoteTableMutex == NULL) {
     }
@@ -60,7 +55,8 @@ void LedHandler:: writeLeds(CRGB color) {
 
 void LedHandler::startLedTask()
 {
-    xTaskCreatePinnedToCore(ledTaskWrapper, "ledTask", 10000, this, 2, NULL, 1);
+    if (ledTaskHandle != NULL) return; // one for the board's lifetime
+    xTaskCreatePinnedToCore(ledTaskWrapper, "ledTask", 10000, this, 2, &ledTaskHandle, 1);
 }
 
 void LedHandler::ledTaskWrapper(void *pvParameters)
@@ -69,245 +65,110 @@ void LedHandler::ledTaskWrapper(void *pvParameters)
     LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
     LedHandlerInstance->ledTask();
 }
-void LedHandler::runMidiWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    LedHandlerInstance->runMidi();
-}
-void LedHandler::runBlinkWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    //ESP_LOGI("LED", "Starting blink task");
-    LedHandlerInstance->runBlink();
-}
-
-void LedHandler::runStrobeWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    LedHandlerInstance->runStrobe();
-}
-
-void LedHandler::runSyncAsyncBlinkWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    LedHandlerInstance->runSyncAsyncBlink();
-}
-
-void LedHandler::runCandleWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    LedHandlerInstance->runCandle();
-}
-
-void LedHandler::runBackgroundShimmerWrapper(void *pvParameters) {
-    LedHandler *LedHandlerInstance = (LedHandler *)pvParameters;
-    LedHandlerInstance->runBackgroundShimmer();
-}
-
+// The one task at the leds. It runs one animation at a time, inside itself:
+// every wait in an animation is overridden(), which gives way as soon as
+// anything new arrives, and the next one starts here. No animation has a task
+// of its own, so nothing is ever deleted and nothing is left running.
 void LedHandler::ledTask()
 {
-    animationEnum animationType = OFF;
-    unsigned long long animationStart = 0;
     message_animation animationData;
     while (true)
     {
-        if (getCurrentAnimation() == OFF)
-        {   
-            ledsOff();
-            if (xQueueReceive(ledQueue, &animationData, portMAX_DELAY) == pdTRUE) 
-            {   
-                if (isTimedAnimation(animationData.animationType)) {
-                }
-                memcpy(&animation, &animationData, sizeof(message_animation));
-                int timeSpent = micros()-animationData.timeStamp;
-                handleQueue(animationData, getCurrentPosition());
-                if (animation.animationType == STROBE) {
-                    //ESP_LOGI("LED", "Strobe. Hue: %d, Saturation: %d, Brightness: %d", animation.animationParams.strobe.hue, animation.animationParams.strobe.saturation, animation.animationParams.strobe.brightness);
-                }
-                else if (animation.animationType == BLINK) {
-                }
-            }
+        ledsOff();
+        setCurrentAnimation(OFF);
+        if (pauseRequested) {
+            clearMidiNotes();
+            setSustain(false); // the pedal is up by morning
+            paused = true;
+            while (pauseRequested) vTaskDelay(pdMS_TO_TICKS(20));
+            paused = false;
             continue;
         }
-        else {
-            if (xQueueReceive(ledQueue, &animationData, 0) == pdTRUE) 
-            {   
-                if (isTimedAnimation(animationData.animationType)) {
-                    unsigned long long startTime = 0;
-                    switch (animationData.animationType) {
-                        case BLINK:
-                            startTime = animationData.animationParams.blink.startTime;
-                            break;
-                        case STROBE:
-                            startTime = animationData.animationParams.strobe.startTime;
-                            break;
-                        case SYNC_ASYNC_BLINK:
-                            startTime = animationData.animationParams.syncAsyncBlink.startTime;
-                            break;
-                        default:
-                            startTime = esp_timer_get_time();
-                            break;
-                    }
-                    if (startTime > esp_timer_get_time() + 1000) {
-                        startTime -= 500;
-                    }
-                    unsigned long long microsUntilStart = calculateMicrosUntilStart(startTime);
-                    TickType_t ticksUntilStart = microsToTicks(microsUntilStart);
-                    TickType_t currentTicks = xTaskGetTickCount();
-                    if (ticksUntilStart > 0) {
-                        vTaskDelayUntil(&currentTicks, ticksUntilStart);
-                    }
-                }
-
-                //normal animation
-                if (getCurrentAnimation() != MIDI && getCurrentAnimation() != BACKGROUND_SHIMMER) {
-                    //delete old animation task if it exists
-                    if (animationTaskHandle != NULL) {
-                        vTaskDelete(animationTaskHandle);
-                        animationTaskHandle = NULL;
-                    }
-                    //delete old midi task if it exists
-                    if (midiTaskHandle != NULL) {
-                        vTaskDelete(midiTaskHandle);
-                        midiTaskHandle = NULL;
-                    }
-                    
-                }
-                //midi animation incoming and current animation is normal animatino
-                if (animationData.animationType == MIDI && getCurrentAnimation() != MIDI && animationData.animationParams.midi.instrument != INSTRUMENT_CC) {
-                    //delete old animation task if it exists
-                    bool isInOctave = testModeActive
-                        ? (animation.animationParams.midi.note - 60 == position)
-                        : !(animation.animationParams.midi.note % OCTAVE != (getMidiNoteFromPosition(position)+animation.animationParams.midi.offset) % OCTAVE);
-
-                    if (animationTaskHandle != NULL && isInOctave) {
-                        vTaskDelete(animationTaskHandle);
-                        animationTaskHandle = NULL;
-                    }
-                }
-                //background shimmer animation incoming and current animation is normal animation
-                if (animationData.animationType == BACKGROUND_SHIMMER && getCurrentAnimation() != MIDI && getCurrentAnimation() != BACKGROUND_SHIMMER) {
-                    if (animationTaskHandle != NULL) {
-                        vTaskDelete(animationTaskHandle);
-                        animationTaskHandle = NULL;
-                    }
-                }
-                handleQueue(animationData, getCurrentPosition());                
-                if (animationTaskHandle != NULL) {
-                }
-                else {
-                }
-            }
-        }    
-         if (getCurrentAnimation() == MIDI){   
-            if (midiTaskHandle == NULL || eTaskGetState(midiTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runMidiWrapper, "runMidi", 10000, this, 2, &midiTaskHandle, 1); // Create the runMidi task
-            }
-
-        }           
-        else if (getCurrentAnimation() == STROBE)
-            {   
-                if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                    xTaskCreatePinnedToCore(runStrobeWrapper, "runStrobe", 10000, this, 2, &animationTaskHandle, 1);
-                }
-            }
-        else if (getCurrentAnimation() == BLINK || getCurrentAnimation() == BATTERY_BLINK)
-            {
-                if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                    xTaskCreatePinnedToCore(runBlinkWrapper, "runBlink", 10000, this, 2, &animationTaskHandle, 1);
-                }
-            }
-        else if (getCurrentAnimation() == BACKGROUND_SHIMMER) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runBackgroundShimmerWrapper, "runBackgroundShimmer", 10000, this, 2, &animationTaskHandle, 1);
-            }
+        if (xQueueReceive(ledQueue, &animationData, portMAX_DELAY) != pdTRUE) continue;
+        if (pauseRequested || takeSustain(animationData)) continue;
+        setAnimation(animationData);
+        setCurrentAnimation(animationData.animationType);
+        switch (animationData.animationType) {
+            case BLINK:
+            case BATTERY_BLINK:      runBlink(); break;
+            case STROBE:             runStrobe(); break;
+            case SYNC_ASYNC_BLINK:   runSyncAsyncBlink(); break;
+            case CANDLE:             runCandle(); break;
+            case BREATH:             runBreath(); break;
+            case BIOLUMINESCENCE:    runBioluminescence(); break;
+            case HEARTH:             runHearth(); break;
+            case BACKGROUND_SHIMMER: runBackgroundShimmer(); break;
+            case MIDI:               runMidi(); break;
+            default:                 break; // OFF and anything unknown: dark
         }
-        else if (getCurrentAnimation() == SYNC_ASYNC_BLINK) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runSyncAsyncBlinkWrapper, "runSyncAsyncBlink", 10000, this, 2, &animationTaskHandle, 1);
-            }
-        }
-        else if (getCurrentAnimation() == CANDLE) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runCandleWrapper, "runCandle", 10000, this, 2, &animationTaskHandle, 1);
-            }
-        }
-        else if (getCurrentAnimation() == BREATH) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runBreathWrapper, "runBreath", 10000, this, 2, &animationTaskHandle, 1);
-            }
-        }
-        else if (getCurrentAnimation() == BIOLUMINESCENCE) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runBioluminescenceWrapper, "runBioLum", 10000, this, 2, &animationTaskHandle, 1);
-            }
-        }
-        else if (getCurrentAnimation() == HEARTH) {
-            if (animationTaskHandle == NULL || eTaskGetState(animationTaskHandle) == eDeleted) {
-                xTaskCreatePinnedToCore(runHearthWrapper, "runHearth", 10000, this, 2, &animationTaskHandle, 1);
-            }
-        }
-        else {
-            ledsOff();
-            setCurrentAnimation(OFF);
-        }
-        vTaskDelay(10/portTICK_PERIOD_MS);
     }
 }
 
+// Every wait inside an animation. Waits up to ms and returns true once
+// something new has arrived: the animation returns, and the ledTask takes it
+// from the queue and starts it. Shimmer and MIDI pass frame: a frame of their
+// own stream is taken into it instead, and gotFrame set.
+bool LedHandler::overridden(uint32_t ms, message_animation* frame, bool* gotFrame) {
+    if (gotFrame) *gotFrame = false;
+    const TickType_t until = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+    while (!pauseRequested) {
+        const TickType_t now = xTaskGetTickCount();
+        const TickType_t left = (int32_t)(until - now) > 0 ? until - now : 0;
+        message_animation next;
+        if (xQueuePeek(ledQueue, &next, left) != pdTRUE) return false;
+        if (takeSustain(next)) {
+            xQueueReceive(ledQueue, &next, 0);
+            continue;
+        }
+        const animationEnum running = getCurrentAnimation();
+        if (frame != nullptr && next.animationType == running) {
+            *frame = next; // the peeked copy: pauseAnimations may reset the queue between peek and receive
+            xQueueReceive(ledQueue, &next, 0);
+            *gotFrame = true;
+            return false;
+        }
+        // while notes sound, shimmer frames are dropped
+        if (running == MIDI && next.animationType == BACKGROUND_SHIMMER) {
+            xQueueReceive(ledQueue, &next, 0);
+            continue;
+        }
+        return true;
+    }
+    return true;
+}
 
-void LedHandler::handleQueue(message_animation& animationData, int currentPosition) {
-    if (animationData.animationType == MIDI) {
-        if (animationData.animationParams.midi.instrument == INSTRUMENT_CC) {
-            if (animationData.animationParams.midi.note != 64) {
-                return;
-            }
-            else if (animationData.animationParams.midi.velocity == 127) {
-                setSustain(true);
-            }
-            else if (animationData.animationParams.midi.velocity == 0) {
-                setSustain(false);
-                // Clear all midi note tables when sustain is released
-                if (xSemaphoreTake(midiNoteTableMutex, portMAX_DELAY) == pdTRUE) {
-                    for (int i = 0; i < OCTAVESONKEYBOARD; i++) {
-                        midiNoteTableArray[i].velocity = 0;
-                        midiNoteTableArray[i].note = 0;
-                        midiNoteTableArray[i].startTime = 0;
-                        micNoteTableArray[i].velocity = 0;
-                        micNoteTableArray[i].note = 0;
-                        micNoteTableArray[i].startTime = 0;
-                    }
-                    xSemaphoreGive(midiNoteTableMutex);
-                }
-            }
+// The sustain pedal is no animation, it only changes how notes decay
+bool LedHandler::takeSustain(message_animation& animationData) {
+    if (animationData.animationType != MIDI || animationData.animationParams.midi.instrument != INSTRUMENT_CC) return false;
+    if (animationData.animationParams.midi.note == 64) {
+        if (animationData.animationParams.midi.velocity == 127) {
+            setSustain(true);
         }
-        if (animationData.animationParams.midi.instrument == INSTRUMENT_MIC) {
-            addToMidiTable(micNoteTableArray, animationData, currentPosition);
-        }
-        else if (animationData.animationParams.midi.instrument == INSTRUMENT_KEYBOARD) {
-            
-            addToMidiTable(midiNoteTableArray, animationData, currentPosition);
-        }
-    
-    }
-    else if (animationData.animationType == OFF) {
-        if (animationTaskHandle != NULL) {
-            vTaskDelete(animationTaskHandle);
-            animationTaskHandle = NULL;
-        }
-        if (midiTaskHandle != NULL) {
-            vTaskDelete(midiTaskHandle);
-            midiTaskHandle = NULL;
-        }
-        ledsOff();
-        setCurrentAnimation(OFF);
-    }
-    else if (animationData.animationType == BACKGROUND_SHIMMER) {
-        // If a MIDI animation is running, ignore incoming background shimmer
-        if (getCurrentAnimation() == MIDI) {
-            return;
-        }
-        if (xQueueSend(backgroundShimmerQueue, &animationData, portMAX_DELAY) != pdTRUE) {
-            ESP_LOGE("LED", "Failed to send animation to queue");
+        else if (animationData.animationParams.midi.velocity == 0) {
+            setSustain(false);
+            clearMidiNotes(); // released, the held notes end
         }
     }
-    setAnimation(animationData);
-    setCurrentAnimation(animationData.animationType);
+    return true;
+}
+
+void LedHandler::addMidiNote(message_animation& animationData) {
+    if (animationData.animationParams.midi.instrument == INSTRUMENT_MIC) {
+        addToMidiTable(micNoteTableArray, animationData, getCurrentPosition());
+    }
+    else if (animationData.animationParams.midi.instrument == INSTRUMENT_KEYBOARD) {
+        addToMidiTable(midiNoteTableArray, animationData, getCurrentPosition());
+    }
+}
+
+void LedHandler::clearMidiNotes() {
+    if (xSemaphoreTake(midiNoteTableMutex, portMAX_DELAY) == pdTRUE) {
+        for (int i = 0; i < OCTAVESONKEYBOARD; i++) {
+            midiNoteTableArray[i] = {};
+            micNoteTableArray[i] = {};
+        }
+        xSemaphoreGive(midiNoteTableMutex);
+    }
 }
 
 void LedHandler::runBlink() {
@@ -322,22 +183,17 @@ void LedHandler::runBlink() {
     if (microsUntilStart < 0) {
         setMicrosUntilStart(100);
     }
-    vTaskDelay(10/portTICK_PERIOD_MS);
+    if (overridden(10)) return;
     if (getMicrosUntilStart() > 0) {
-        TickType_t ticksUntilStart = microsToTicks((unsigned long long)getMicrosUntilStart());
-        TickType_t currentTicks = xTaskGetTickCount();
-        vTaskDelayUntil(&currentTicks, ticksUntilStart);
+        if (overridden(getMicrosUntilStart() / 1000)) return;
     }
 
     for (int i = 0; i < animation.animationParams.blink.repetitions; i++) {
         writeLeds(color);
-        vTaskDelay(animation.animationParams.blink.duration);
+        if (overridden(animation.animationParams.blink.duration)) return;
         ledsOff();
-        vTaskDelay(animation.animationParams.blink.duration);
+        if (overridden(animation.animationParams.blink.duration)) return;
     }
-    setCurrentAnimation(OFF);
-    animationTaskHandle = NULL;
-    vTaskDelete(NULL);
 }
 
 void LedHandler::runStrobe() {
@@ -345,10 +201,8 @@ void LedHandler::runStrobe() {
     unsigned long long masterStartTime = animation.animationParams.strobe.startTime;
     setMicrosUntilStart(masterStartTime);
     if (getMicrosUntilStart() > 0) {
-        TickType_t ticksUntilStart = microsToTicks((unsigned long long)getMicrosUntilStart());
-        TickType_t currentTicks = xTaskGetTickCount();
         ledsOff();
-        vTaskDelayUntil(&currentTicks, ticksUntilStart);
+        if (overridden(getMicrosUntilStart() / 1000)) return;
     }
     unsigned long long strobeDurationMicros = animation.animationParams.strobe.duration * 1000ULL;
     unsigned long long strobeEndTime = micros() + strobeDurationMicros;
@@ -357,14 +211,10 @@ void LedHandler::runStrobe() {
     while (micros() < strobeEndTime) {
         CRGB color = CHSV(animation.animationParams.strobe.hue, animation.animationParams.strobe.saturation, animation.animationParams.strobe.brightness);
         writeLeds(color);
-        vTaskDelay(1000 / animation.animationParams.strobe.frequency);
+        if (overridden(1000 / animation.animationParams.strobe.frequency)) return;
         ledsOff();
-        vTaskDelay(1000 / animation.animationParams.strobe.frequency);
+        if (overridden(1000 / animation.animationParams.strobe.frequency)) return;
     }
-    ledsOff();
-    setCurrentAnimation(OFF);
-    animationTaskHandle = NULL;
-    vTaskDelete(NULL); 
 }
 
 void LedHandler::runSyncAsyncBlink() {
@@ -382,15 +232,13 @@ void LedHandler::runSyncAsyncBlink() {
     if (baseFraction < 1) baseFraction = 1; // Prevent division/modulo by zero
     unsigned long long masterStartTime = animation.animationParams.syncAsyncBlink.startTime;
     setMicrosUntilStart(masterStartTime);
-    vTaskDelay(1000);
+    if (overridden(1000)) return;
     // Calculate fraction based on lamp position and modulo of baseFraction
     int lampPosition = getCurrentPosition();
     uint8_t fraction = (lampPosition % baseFraction) + 1; // Ensure nonzero fraction
     if (getMicrosUntilStart() > 0) {
-        TickType_t ticksUntilStart = microsToTicks((unsigned long long)microsUntilStart);
-        TickType_t currentTicks = xTaskGetTickCount();
         ledsOff();
-        vTaskDelayUntil(&currentTicks, ticksUntilStart);
+        if (overridden(getMicrosUntilStart() / 1000)) return;
     }
 
     float rgb[3];
@@ -398,12 +246,7 @@ void LedHandler::runSyncAsyncBlink() {
     if (repetitions < 2) { repetitions = 2; }
     int divisor = repetitions / 2;
     if (divisor < 1) { divisor = 1; }
-    if (animationReps < 1) {
-        setCurrentAnimation(OFF);
-        animationTaskHandle = NULL;
-        vTaskDelete(NULL);
-        return;
-    }
+    if (animationReps < 1) return;
     hue = std::min(std::max(hue, 20.0f), 50.0f);         // Warm yellow/orange
     saturation = std::max(saturation, 220.0f);           // Ensure deeper, vivid color
     for (int i = 0; i < animationReps; i++) {
@@ -412,26 +255,26 @@ void LedHandler::runSyncAsyncBlink() {
             // Subsequent repetitions: wave effect
             if (j == 0) {
                 float brightness = value;
-                candleLight(blinkDuration, hue, saturation, brightness);
+                if (candleLight(blinkDuration, hue, saturation, brightness)) return;
                 ledsOff();
 
                 // no pre-delay for center
             } else if (j <= divisor) {
                 // Pre-delay before blink to create wave lead
-                vTaskDelay(pdMS_TO_TICKS(spreadTime / divisor * fraction * j));
+                if (overridden(spreadTime / divisor * fraction * j)) return;
                 float brightness = value * (1 - (float)j / divisor);
-                candleLight(blinkDuration, hue, saturation, brightness);
+                if (candleLight(blinkDuration, hue, saturation, brightness)) return;
                 ledsOff();
             } else {
                 // Pre-delay before blink to create wave tail
-                vTaskDelay(pdMS_TO_TICKS(spreadTime / divisor * fraction * (repetitions - j)));
+                if (overridden(spreadTime / divisor * fraction * (repetitions - j))) return;
                 float brightness = value * (1 - (float)(repetitions - j) / divisor);
-                candleLight(blinkDuration, hue, saturation, brightness);
+                if (candleLight(blinkDuration, hue, saturation, brightness)) return;
                 ledsOff();
             }
-            vTaskDelay(pdMS_TO_TICKS(pause));
+            if (overridden(pause)) return;
         }
-        vTaskDelay(pdMS_TO_TICKS(pause));
+        if (overridden(pause)) return;
     }
 }
 
@@ -506,7 +349,7 @@ static float applyDistanceAttenuation(float val, float d, float maxDist, float e
 }
 
 void LedHandler::runBackgroundShimmer() {
-    const TickType_t frameDelay      = (1000 / FPS) / portTICK_PERIOD_MS;
+    const uint32_t   frameMs         = 1000 / FPS;
     const int        FADE_STEPS      = 10;
     const uint32_t   FADE_IN_MS      = 50  + (esp_random() % 80);   // 50–130ms
     const uint32_t   FADE_OUT_MS     = 100 + (esp_random() % 150);  // 100–250ms
@@ -519,6 +362,8 @@ void LedHandler::runBackgroundShimmer() {
     float value      = animation.animationParams.backgroundShimmer.value;
 
     float flickerValue = value;  // autonomous flicker tracks baseValue
+    bool giveWay = false;        // something else arrived, the shimmer ends
+    bool firstFrame = true;      // the frame that started it is also the first update
 
     TickType_t lastUpdateTick = xTaskGetTickCount();
 
@@ -545,16 +390,20 @@ void LedHandler::runBackgroundShimmer() {
     };
 
     // Fade from current value to targetVal over durationMs.
-    // Writes to LEDs each step. Returns true if interrupted by a queue message,
-    // in which case *interruptedBy is filled.
+    // Writes to LEDs each step. Returns true if interrupted by a new frame, in
+    // which case *interruptedBy is filled, or by anything else (giveWay).
     auto doFade = [&](float targetVal, uint32_t durationMs,
                       message_animation* interruptedBy) -> bool {
         float startVal  = value;
         float range     = targetVal - startVal;
-        TickType_t stepTicks = pdMS_TO_TICKS(durationMs / FADE_STEPS);
         for (int i = 1; i <= FADE_STEPS; ++i) {
             message_animation upd;
-            if (xQueueReceive(backgroundShimmerQueue, &upd, stepTicks) == pdTRUE) {
+            bool gotFrame;
+            if (overridden(durationMs / FADE_STEPS, &upd, &gotFrame)) {
+                giveWay = true;
+                return true;
+            }
+            if (gotFrame) {
                 if (interruptedBy) *interruptedBy = upd;
                 return true;
             }
@@ -599,9 +448,16 @@ void LedHandler::runBackgroundShimmer() {
         }
     };
 
-    while (getCurrentAnimation() == BACKGROUND_SHIMMER) {
+    while (true) {
         message_animation newAnimation;
-        bool gotUpdate = xQueueReceive(backgroundShimmerQueue, &newAnimation, frameDelay) == pdTRUE;
+        bool gotUpdate;
+        if (firstFrame) {
+            newAnimation = animation;
+            gotUpdate = true;
+            firstFrame = false;
+        } else if (overridden(frameMs, &newAnimation, &gotUpdate)) {
+            return;
+        }
 
         if (gotUpdate) {
             lastUpdateTick = xTaskGetTickCount();
@@ -615,6 +471,7 @@ void LedHandler::runBackgroundShimmer() {
             } else {
                 message_animation interrupted;
                 if (applyUpdate(newAnimation, false, &interrupted)) {
+                    if (giveWay) return;
                     // interrupted mid-fade — restore interrupted state unless this is a turn-off
                     lastUpdateTick = xTaskGetTickCount();
                     if (newAnimation.animationParams.backgroundShimmer.value > 0) {
@@ -637,6 +494,7 @@ void LedHandler::runBackgroundShimmer() {
             pendingCount--;
             message_animation interrupted;
             if (applyUpdate(due, true, &interrupted)) {
+                if (giveWay) return;
                 // arrived mid-fade, so it waits out its own delay like the rest
                 lastUpdateTick = xTaskGetTickCount();
                 pushPending(interrupted);
@@ -650,6 +508,7 @@ void LedHandler::runBackgroundShimmer() {
                 message_animation interrupted;
                 bool interr = doFade(0, INACTIVITY_FADE_MS, &interrupted);
                 if (interr) {
+                    if (giveWay) return;
                     lastUpdateTick = xTaskGetTickCount();
                     if (getUseDistanceSwitch() && getDistanceMode() == 1 && getDistanceFromCenter() > 0.0f) {
                         // the stream is back, but this board still hears it late
@@ -667,11 +526,7 @@ void LedHandler::runBackgroundShimmer() {
             }
         }
 
-        if (value == 0 && pendingCount == 0) {
-            ledsOff();
-            setCurrentAnimation(OFF);
-            break;
-        }
+        if (value == 0 && pendingCount == 0) return;
         if (value > 0) {
             // autonomous random-walk flicker around current base value
             float variance = value * 0.10f;
@@ -682,17 +537,16 @@ void LedHandler::runBackgroundShimmer() {
             writeLeds(CHSV(hue, saturation, (uint8_t)flickerValue));
         }
     }
-    ledsOff();
-    setCurrentAnimation(OFF);
-    animationTaskHandle = NULL;
-    vTaskDelete(NULL);
 }
 
 
 
+// Never waits: singing and MIDI frames are pushed from the radio's receive
+// callback, and a full queue must not hold that up
 void LedHandler::pushToAnimationQueue(message_animation& animation)
 {   
-    if (xQueueSend(ledQueue, &animation, portMAX_DELAY) != pdTRUE) {
+    if (pauseRequested) return; // asleep, nothing is kept for the morning
+    if (xQueueSend(ledQueue, &animation, 0) != pdTRUE) {
         ESP_LOGE("LED", "Failed to send animation to queue");
     }
     else {
@@ -714,13 +568,13 @@ void LedHandler::runMidi()
     float satmodMic = 0;
     midiNoteTable localMidiNoteTableArray[OCTAVESONKEYBOARD];
     midiNoteTable localMicNoteTableArray[OCTAVESONKEYBOARD];
+    message_animation first = getAnimation();
+    addMidiNote(first);
     while (true) {
         int numDevices = getNumDevices();
         if (numDevices <= 0) {
             ESP_LOGE("LED", "No devices found! Aborting runMidi to prevent division by zero.");
-            ledsOff();
-            setCurrentAnimation(OFF);
-            vTaskDelete(NULL);
+            return;
         }
         unsigned long long now = micros();
         unsigned long long realDelta = (lastMidiFrameTime == 0) ? 0 : (now - lastMidiFrameTime);
@@ -806,10 +660,7 @@ void LedHandler::runMidi()
         float finalHueMod = 0.0;
         float finalSatMod = 0.0;
         if ((brightnessMidi == 0 && brightnessMic == 0) || (brightnessZeroMidi && brightnessZeroMic)) {
-            ledsOff();
-            setCurrentAnimation(OFF);
-            midiTaskHandle = NULL;
-            vTaskDelete(NULL);
+            return; // every note has decayed
         } else {
             if (brightnessMidi >= brightnessMic) {
                 finalBrightness = brightnessMidi;
@@ -823,7 +674,10 @@ void LedHandler::runMidi()
             CRGB color = CHSV(max(hueBase + finalHueMod, 0.0f) * 255, (satBase + finalSatMod) * 255, finalBrightness*2);
             writeLeds(color);
         }
-        vTaskDelay((1000/FPS)/portTICK_PERIOD_MS);
+        message_animation note;
+        bool gotNote;
+        if (overridden(1000 / FPS, &note, &gotNote)) return;
+        if (gotNote) addMidiNote(note);
     }
 }
 
@@ -862,13 +716,11 @@ void LedHandler::runCandle() {
     unsigned long long masterStartTime = animation.animationParams.candle.startTime;
     setMicrosUntilStart(masterStartTime);
     if (getMicrosUntilStart() > 0) {
-        TickType_t ticksUntilStart = microsToTicks((unsigned long long)getMicrosUntilStart());
-        TickType_t currentTicks = xTaskGetTickCount();
         ledsOff();
-        vTaskDelayUntil(&currentTicks, ticksUntilStart);
+        if (overridden(getMicrosUntilStart() / 1000)) return;
     }
     if (animation.animationParams.candle.duration == 0) {
-        // Continuous candle: fade in once then flicker forever until task is killed.
+        // Continuous candle: fade in once then flicker until something else arrives.
         float hue        = (float)animation.animationParams.candle.hue;
         float saturation = (float)animation.animationParams.candle.saturation;
         float value      = (float)animation.animationParams.candle.value;
@@ -879,7 +731,7 @@ void LedHandler::runCandle() {
         for (int i = 0; i < steps; i++) {
             CRGB color = CHSV(hue, saturation, value * ((float)i / steps));
             writeLeds(color);
-            vTaskDelay(pdMS_TO_TICKS(fadeMs / steps));
+            if (overridden(fadeMs / steps)) return;
         }
         // Flicker forever — realistic candle parameters
         float lastFlicker = value;
@@ -890,7 +742,7 @@ void LedHandler::runCandle() {
             if (randFloat() < 0.03f) lastFlicker = value * 0.60f;
             CRGB color = CHSV(hue + randFloat() * 6.0f, saturation, lastFlicker);
             writeLeds(color);
-            vTaskDelay(pdMS_TO_TICKS(30 + (int)(randFloat() * 60)));
+            if (overridden(30 + (int)(randFloat() * 60))) return;
         }
     }
     candleLight(
@@ -899,35 +751,38 @@ void LedHandler::runCandle() {
         animation.animationParams.candle.saturation,
         animation.animationParams.candle.value
     );
-    setCurrentAnimation(OFF);
-    animationTaskHandle = NULL;
-    vTaskDelete(NULL);
 }
 
 
+// What plays stops and what is queued is thrown away
 void LedHandler::resetLedTask() {
-    // Clear the animation queue
-    xQueueReset(ledQueue);
-
-    // Turn off all LEDs
-    ledsOff();
-
-    // Reset animation/task handles
-    if (animationTaskHandle != NULL) {
-        vTaskDelete(animationTaskHandle);
-        animationTaskHandle = NULL;
-    }
-    if (midiTaskHandle != NULL) {
-        vTaskDelete(midiTaskHandle);
-        midiTaskHandle = NULL;
-    }
-
-    // Set current animation to OFF
-    setCurrentAnimation(OFF);
-    startLedTask();
+    pauseAnimations();
+    resumeAnimations();
 }
 
-void LedHandler::candleLight(unsigned long long duration, float hue, float saturation, float value) {
+// From any task but the ledTask. The running animation stops and the leds stay
+// off, whatever arrives, until resumeAnimations().
+void LedHandler::pauseAnimations() {
+    pauseRequested = true;
+    xQueueReset(ledQueue);
+    message_animation wake = createAnimation(OFF);
+    xQueueSend(ledQueue, &wake, 0); // ends whatever wait the ledTask is in
+    for (int i = 0; i < 200 && !paused; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!paused) ESP_LOGW("LED", "ledTask did not pause within 2 s");
+}
+
+void LedHandler::resumeAnimations() {
+    xQueueReset(ledQueue);
+    pauseRequested = false;
+    for (int i = 0; i < 10 && paused; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// True when something else arrived and the caller should return too
+bool LedHandler::candleLight(unsigned long long duration, float hue, float saturation, float value) {
     // Clamp hue and saturation for colorful candle effect
        // Ensure deeper, vivid color
     unsigned long long fadeTime = duration * 0.35;
@@ -946,7 +801,7 @@ void LedHandler::candleLight(unsigned long long duration, float hue, float satur
         float flicker = fadeVal * (flickerMin + (flickerMax - flickerMin) * randFloat());
         CRGB color = CHSV(hue, saturation, flicker);
         writeLeds(color);
-        vTaskDelay(fadeTime / steps);
+        if (overridden(fadeTime / steps)) return true;
     }
     // Steady flicker
     unsigned long long startSteady = millis();
@@ -958,7 +813,7 @@ void LedHandler::candleLight(unsigned long long duration, float hue, float satur
         lastFlicker = flicker;
         CRGB color = CHSV(hue, saturation, flicker);
         writeLeds(color);
-        vTaskDelay(flickerBaseDelay + rand() % flickerVarDelay); // Even slower, more gentle interval
+        if (overridden(flickerBaseDelay + rand() % flickerVarDelay)) return true; // Even slower, more gentle interval
     }
     // Fade out
     for (int i = steps; i >= 0; i--) {
@@ -966,14 +821,10 @@ void LedHandler::candleLight(unsigned long long duration, float hue, float satur
         float flicker = fadeVal * (flickerMin + (flickerMax - flickerMin) * randFloat());
         CRGB color = CHSV(hue, saturation, flicker);
         writeLeds(color);
-        vTaskDelay(fadeTime / steps);
+        if (overridden(fadeTime / steps)) return true;
     }
     ledsOff();
-}
-
-void LedHandler::runBreathWrapper(void *pvParameters) {
-    LedHandler *instance = (LedHandler *)pvParameters;
-    instance->runBreath();
+    return false;
 }
 
 void LedHandler::runBreath() {
@@ -983,7 +834,7 @@ void LedHandler::runBreath() {
     // Wait until startTime
     unsigned long long microsUntil = calculateMicrosUntilStart(p.startTime);
     if (microsUntil > 0 && microsUntil < 30000000ULL) {
-        vTaskDelay(pdMS_TO_TICKS(microsUntil / 1000));
+        if (overridden(microsUntil / 1000)) return;
     }
 
     // Phase offset based on distance from center
@@ -996,15 +847,13 @@ void LedHandler::runBreath() {
     uint32_t cycleMs = p.cycleDuration > 0 ? p.cycleDuration : 4000;
     uint32_t count = 0;
 
-    while (getCurrentAnimation() == BREATH) {
+    while (true) {
         if (p.repetitions > 0 && count >= p.repetitions) break;
 
         // Each cycle: sine fade in then out over cycleMs
         uint32_t stepMs = 20;
         uint32_t steps = cycleMs / stepMs;
         for (uint32_t i = 0; i < steps; i++) {
-            if (getCurrentAnimation() != BREATH) break;
-
             // Apply phase offset by shifting the position in the cycle
             uint32_t effectiveMs = (i * stepMs + phaseOffsetMs) % cycleMs;
             float phase = (float)effectiveMs / (float)cycleMs; // 0.0 – 1.0
@@ -1013,17 +862,10 @@ void LedHandler::runBreath() {
 
             CRGB color = CHSV(p.hue, p.saturation, (uint8_t)brightness);
             writeLeds(color);
-            vTaskDelay(pdMS_TO_TICKS(stepMs));
+            if (overridden(stepMs)) return;
         }
         count++;
     }
-    ledsOff();
-    setCurrentAnimation(OFF);
-}
-
-void LedHandler::runHearthWrapper(void *pvParameters) {
-    LedHandler *instance = (LedHandler *)pvParameters;
-    instance->runHearth();
 }
 
 // One window of a burning house. Catch, burn, gutter out, stay dark, catch
@@ -1038,18 +880,11 @@ void LedHandler::runHearth() {
     auto randRange = [](uint16_t lo, uint16_t hi) -> uint32_t {
         return (hi > lo) ? lo + (esp_random() % (uint32_t)(hi - lo + 1)) : lo;
     };
-    // interruptible wait, so turning the animation off is noticed within a frame
-    auto hold = [&](uint32_t ms) {
-        for (uint32_t t = 0; t < ms && getCurrentAnimation() == HEARTH; t += frameMs) {
-            vTaskDelay(pdMS_TO_TICKS(frameMs));
-        }
-    };
-
     // Start somewhere random in the cycle. Without this every window in the
     // house lights and dies together for the first few minutes.
-    hold(randRange(0, p.maxBurnS + p.maxDarkS) * 250);
+    if (overridden(randRange(0, p.maxBurnS + p.maxDarkS) * 250)) return;
 
-    while (getCurrentAnimation() == HEARTH) {
+    while (true) {
         // this flame's character: hue and peak drift per cycle so the same
         // window never looks like the same lamp twice
         int hueShift = (int)(esp_random() % (uint32_t)(p.hueVariance * 2 + 1)) - p.hueVariance;
@@ -1058,10 +893,10 @@ void LedHandler::runHearth() {
 
         uint32_t steps = p.fadeInMs / frameMs;
         if (steps < 1) steps = 1;
-        for (uint32_t i = 0; i <= steps && getCurrentAnimation() == HEARTH; i++) {
+        for (uint32_t i = 0; i <= steps; i++) {
             float t = (float)i / (float)steps;
             writeLeds(CHSV(hue, p.saturation, (uint8_t)(peak * t * t)));  // ease in, like catching
-            vTaskDelay(pdMS_TO_TICKS(frameMs));
+            if (overridden(frameMs)) return;
         }
 
         // Smoothing this hard (the candle uses 0.88/0.12) leaves a swing of about
@@ -1071,45 +906,35 @@ void LedHandler::runHearth() {
         // irregular frame so it never falls into a rhythm.
         uint32_t burnMs = randRange(p.minBurnS, p.maxBurnS) * 1000;
         float flicker = peak;
-        for (uint32_t t = 0; t < burnMs && getCurrentAnimation() == HEARTH; ) {
+        for (uint32_t t = 0; t < burnMs; ) {
             uint32_t step = 25 + (esp_random() % 45);
             float target = peak * (0.45f + 0.55f * randFloat());
             flicker = 0.55f * flicker + 0.45f * target;
             if ((esp_random() % 100) < p.flarePercent) flicker = peak * 0.35f;  // gust
             writeLeds(CHSV(hue + (uint8_t)(randFloat() * 8.0f), p.saturation, (uint8_t)flicker));
-            vTaskDelay(pdMS_TO_TICKS(step));
+            if (overridden(step)) return;
             t += step;
         }
 
         // A flame flares before it dies. Without this the window just dims,
         // which reads as someone turning a knob rather than a candle going out.
         float flare = fminf(255.0f, peak * 1.3f);
-        for (uint32_t i = 0; i < 5 && getCurrentAnimation() == HEARTH; i++) {
+        for (uint32_t i = 0; i < 5; i++) {
             writeLeds(CHSV(hue, p.saturation, (uint8_t)(peak + (flare - peak) * (i / 4.0f))));
-            vTaskDelay(pdMS_TO_TICKS(frameMs));
+            if (overridden(frameMs)) return;
         }
         uint32_t outSteps = p.fadeOutMs / frameMs;
         if (outSteps < 1) outSteps = 1;
-        for (uint32_t i = 0; i <= outSteps && getCurrentAnimation() == HEARTH; i++) {
+        for (uint32_t i = 0; i <= outSteps; i++) {
             float t = 1.0f - (float)i / (float)outSteps;
             float v = flare * t * t * (0.8f + 0.2f * randFloat()); // still guttering on the way down
             writeLeds(CHSV(hue, p.saturation, (uint8_t)v));
-            vTaskDelay(pdMS_TO_TICKS(frameMs));
+            if (overridden(frameMs)) return;
         }
 
         ledsOff();
-        hold(randRange(p.minDarkS, p.maxDarkS) * 1000);
+        if (overridden(randRange(p.minDarkS, p.maxDarkS) * 1000)) return;
     }
-
-    ledsOff();
-    setCurrentAnimation(OFF);
-    animationTaskHandle = NULL;
-    vTaskDelete(NULL);
-}
-
-void LedHandler::runBioluminescenceWrapper(void *pvParameters) {
-    LedHandler *instance = (LedHandler *)pvParameters;
-    instance->runBioluminescence();
 }
 
 void LedHandler::runBioluminescence() {
@@ -1121,9 +946,9 @@ void LedHandler::runBioluminescence() {
 
     // Random initial offset so lamps don't all start at the same time
     uint32_t initDelay = (esp_random() % (p.maxInterval > 0 ? p.maxInterval : 5000));
-    vTaskDelay(pdMS_TO_TICKS(initDelay));
+    if (overridden(initDelay)) return;
 
-    while (getCurrentAnimation() == BIOLUMINESCENCE) {
+    while (true) {
         if (p.repetitions > 0 && count >= p.repetitions) break;
 
         // Random hue variation per pulse
@@ -1136,35 +961,25 @@ void LedHandler::runBioluminescence() {
 
         // Fade in
         for (uint32_t i = 0; i <= fadeSteps; i++) {
-            if (getCurrentAnimation() != BIOLUMINESCENCE) goto done;
             float t = (float)i / (float)fadeSteps;
             uint8_t bri = (uint8_t)(t * t * p.brightness); // ease-in
             writeLeds(CHSV(pulseHue, p.saturation, bri));
-            vTaskDelay(pdMS_TO_TICKS(stepMs));
+            if (overridden(stepMs)) return;
         }
 
         // Fade out
         for (uint32_t i = fadeSteps; i > 0; i--) {
-            if (getCurrentAnimation() != BIOLUMINESCENCE) goto done;
             float t = (float)i / (float)fadeSteps;
             uint8_t bri = (uint8_t)(t * t * p.brightness); // ease-out
             writeLeds(CHSV(pulseHue, p.saturation, bri));
-            vTaskDelay(pdMS_TO_TICKS(stepMs));
+            if (overridden(stepMs)) return;
         }
         ledsOff();
 
         // Random pause before next pulse
         uint32_t interval = p.minInterval + (esp_random() % (p.maxInterval - p.minInterval + 1));
-        uint32_t elapsed = 0;
-        while (elapsed < interval && getCurrentAnimation() == BIOLUMINESCENCE) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            elapsed += 100;
-        }
+        if (overridden(interval)) return;
 
         count++;
     }
-
-done:
-    ledsOff();
-    setCurrentAnimation(OFF);
 }
