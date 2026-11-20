@@ -82,7 +82,8 @@ _MIDI_PARAMS_PATH = os.environ.get("SPARKLES_MIDI_PARAMS", "/home/julian/sparkle
 # the drift, the idle default: brightness range, glow and rest, palette. The
 # master keeps them in its prefs too, this is pushed on connect so the two agree
 _DRIFT_PATH = os.environ.get("SPARKLES_DRIFT", "/home/julian/sparkles/sparkles-api/drift.json")
-DRIFT_DEFAULTS = {"min": 20, "max": 110, "glowS": 60, "restS": 30, "palette": 0}
+DRIFT_DEFAULTS = {"min": 20, "max": 110, "glowS": 60, "restS": 30, "palette": 0,
+                  "speed": 5, "turnMinS": 4, "turnMaxS": 12}
 # The headband switched on with nobody wearing it: muse_bridge's slow pulse is
 # coloured this blue, FastLED hue and saturation, which it never shows on a head.
 # Singing or the keyboard have the lamps before it, for WAITING_YIELD s after

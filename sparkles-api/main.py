@@ -2081,11 +2081,16 @@ async def set_drift(
     glowS: int = Query(default=None, ge=0, le=3600),
     restS: int = Query(default=None, ge=0, le=3600),
     palette: int = Query(default=None, ge=0, le=4),
+    speed: int = Query(default=None, ge=1, le=60),
+    turnMinS: int = Query(default=None, ge=1, le=120),
+    turnMaxS: int = Query(default=None, ge=1, le=120),
 ):
     """The drift's settings, saved here and on the master. A drift on air takes
     them over within a frame, without starting again."""
     changed = {k: v for k, v in (("min", min), ("max", max), ("glowS", glowS),
-                                 ("restS", restS), ("palette", palette)) if v is not None}
+                                 ("restS", restS), ("palette", palette), ("speed", speed),
+                                 ("turnMinS", turnMinS), ("turnMaxS", turnMaxS))
+               if v is not None}
     bridge.set_drift(changed)   # pushed again on every connect
     return bridge.drift
 

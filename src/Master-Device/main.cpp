@@ -979,6 +979,10 @@ static void handleSerialCommand(const char* line) {
         p.glowS    = constrain(doc["glowS"] | (int)p.glowS, 0, 3600);
         p.restS    = constrain(doc["restS"] | (int)p.restS, 0, 3600);
         p.palette  = constrain(doc["palette"] | (int)p.palette, 0, DRIFT_PALETTES - 1);
+        p.speed    = constrain(doc["speed"] | (int)p.speed, 1, 60);
+        p.turnMinS = constrain(doc["turnMinS"] | (int)p.turnMinS, 1, 120);
+        p.turnMaxS = constrain(doc["turnMaxS"] | (int)p.turnMaxS, 1, 120);
+        if (p.turnMinS > p.turnMaxS) std::swap(p.turnMinS, p.turnMaxS);
         msgHandler.setDriftParams(p);
         prefs.putBytes("drift", &p, sizeof(p));
 

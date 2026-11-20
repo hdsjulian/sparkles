@@ -45,14 +45,18 @@
   const gradient = (stops) =>
     `linear-gradient(to right, ${[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(a => paletteAt(stops, a)).join(', ')})`;
 
-  let drift = { min: 20, max: 110, glowS: 60, restS: 30, palette: 0 };
+  let drift = { min: 20, max: 110, glowS: 60, restS: 30, palette: 0, speed: 5, turnMinS: 4, turnMaxS: 12 };
   let driftSlider;
+  let driftSpeedSlider;
+  let driftTurnSlider;
   let driftLoaded = false;
 
   onMount(async () => {
     try {
       drift = { ...drift, ...(await getDrift()) };
       if (driftSlider) driftSlider.setValues([drift.min, drift.max]);
+      if (driftSpeedSlider) driftSpeedSlider.setValues([drift.speed]);
+      if (driftTurnSlider) driftTurnSlider.setValues([drift.turnMinS, drift.turnMaxS]);
       driftLoaded = true;
     } catch (e) {
       error = `Could not load the drift: ${e.message}`;
@@ -393,6 +397,49 @@
       </div>
       <span class="slider-val">{drift.max}</span>
     </div>
+
+    <div class="param-heading">Speed — brightness steps a second</div>
+    <div class="slider-row">
+      <span class="slider-val">1</span>
+      <div class="slider-container">
+        <NoUiSlider
+          bind:this={driftSpeedSlider}
+          min={1}
+          max={40}
+          start={[drift.speed]}
+          step={1}
+          tooltips={true}
+          disabled={!driftLoaded}
+          on:change={(e) => saveDrift({ speed: Math.round(e.detail[0]) })}
+        />
+      </div>
+      <span class="slider-val">40</span>
+    </div>
+
+    <div class="param-heading">Decides again which way every (s)</div>
+    <div class="slider-row">
+      <span class="slider-val">{drift.turnMinS}</span>
+      <div class="slider-container">
+        <NoUiSlider
+          bind:this={driftTurnSlider}
+          min={1}
+          max={60}
+          start={[drift.turnMinS, drift.turnMaxS]}
+          step={1}
+          connect={true}
+          tooltips={true}
+          disabled={!driftLoaded}
+          on:change={(e) => saveDrift({ turnMinS: Math.round(e.detail[0]), turnMaxS: Math.round(e.detail[1]) })}
+        />
+      </div>
+      <span class="slider-val">{drift.turnMaxS}</span>
+    </div>
+    <p style="font-size:0.85rem;color:var(--color-text-muted);margin:0.25rem 0 0;">
+      Each lamp starts in the middle and drifts up or down at {drift.speed} step{drift.speed === 1 ? '' : 's'} a
+      second, easing round when it turns; every {drift.turnMinS}–{drift.turnMaxS} s it decides again at random.
+      The whole range takes about {Math.round(Math.abs(drift.max - drift.min) / Math.max(1, drift.speed))} s to cross.
+      The colour follows the brightness along the palette.
+    </p>
 
     <div class="form-row" style="margin-top:1rem;">
       <div class="form-group">

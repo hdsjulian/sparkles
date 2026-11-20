@@ -394,9 +394,10 @@ struct animation_hearth {
                        saturation(230), brightness(70), flarePercent(3) {}
 };
 
-// The idle default, the shimmer with nobody singing: each lamp wanders on its
-// own between two brightnesses and along a palette, and now and then rests
-// dark. The rests take turns across the room by the synced clock, so never more
+// The idle default, the shimmer with nobody singing: each lamp drifts up or down
+// between two brightnesses at its own pace, deciding again at random every few
+// seconds and easing round each turn, its colour following along a palette, and
+// now and then rests dark. The rests take turns across the room by the synced clock, so never more
 // than a quarter of the lamps are out at once. Runs off one broadcast; the master
 // resends it now and then, which a lamp takes as new settings, not a restart.
 #define DRIFT_PALETTES 5
@@ -407,7 +408,11 @@ struct animation_drift {
   uint8_t  minValue;   // the brightness each lamp wanders between
   uint8_t  maxValue;
   uint8_t  palette;    // 0 the shimmer's own, red to white
-  animation_drift() : glowS(60), restS(30), lampCount(0), minValue(20), maxValue(110), palette(0) {}
+  uint8_t  speed;      // brightness steps a second a lamp drifts at
+  uint8_t  turnMinS;   // seconds until it decides again which way, at random between the two
+  uint8_t  turnMaxS;
+  animation_drift() : glowS(60), restS(30), lampCount(0), minValue(20), maxValue(110), palette(0),
+                      speed(5), turnMinS(4), turnMaxS(12) {}
 };
 
 struct animation_bioluminescence {

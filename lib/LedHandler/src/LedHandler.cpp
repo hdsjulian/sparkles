@@ -581,26 +581,20 @@ static int gcdInt(int a, int b) {
 void LedHandler::runDrift() {
     const uint32_t frameMs = 1000 / FPS;
     const uint32_t FADE_MS = 3000;   // into and out of a rest, the start, a new palette
+    const float TURN_S = 1.5f;       // how gently a lamp comes round when it turns
     const int64_t SLACK_MS = 1000;   // how far the lamps' clocks may disagree
-    auto randFloat = []() { return (float)(esp_random() & 0xFFFF) / 65535.0f; };
 
     animation_drift p = getAnimation().animationParams.drift;
 
-    struct Wander { float from, to; uint32_t start, len; };
-    auto at = [](const Wander& w, uint32_t now) {
-        float t = w.len > 0 ? (float)(now - w.start) / (float)w.len : 1.0f;
-        if (t >= 1.0f) return w.to;
-        return w.from + (w.to - w.from) * t * t * (3.0f - 2.0f * t);
-    };
-    auto onward = [&](Wander& w, uint32_t now, float to, uint32_t minMs, uint32_t maxMs) {
-        w.from = at(w, now);
-        w.to = to;
-        w.start = now;
-        w.len = minMs + esp_random() % (maxMs - minMs + 1);
-    };
     auto lowest  = [&]() { return (float)std::min(p.minValue, p.maxValue); };
     auto highest = [&]() { return (float)std::max(p.minValue, p.maxValue); };
-    auto somewhere = [&]() { return lowest() + (highest() - lowest()) * randFloat(); };
+    // until the next look at which way to go, between turnMinS and turnMaxS
+    auto turnIn = [&]() -> uint32_t {
+        uint32_t lo = std::max<uint32_t>(1, std::min(p.turnMinS, p.turnMaxS)) * 1000u;
+        uint32_t hi = std::max<uint32_t>(1, std::max(p.turnMinS, p.turnMaxS)) * 1000u;
+        return lo + esp_random() % (hi - lo + 1);
+    };
+    auto either = []() { return (esp_random() & 1) ? 1.0f : -1.0f; };
 
     int id = 0;
     int64_t restMs = 0, cycleMs = 1, offsetMs = 0;
@@ -633,34 +627,50 @@ void LedHandler::runDrift() {
     };
     plan();
 
+    // In the middle of the range, heading up or down at random, and every few
+    // seconds it decides again: a slow random walk that eases round each turn.
     uint32_t now = millis();
-    float b = somewhere();
-    Wander bright = {b, b, now, 0};
-    Wander tint = {randFloat(), randFloat(), now, 0};
-    float flicker = b;
+    float x = (lowest() + highest()) * 0.5f;
+    float velocity = 0.0f;           // brightness steps a second, right now
+    float heading = either();
+    uint32_t nextTurn = now + turnIn();
+    float flicker = x;
     float level = 0.0f;              // 0 dark, 1 lit, eased through on the way
     uint8_t fromPalette = p.palette;
     uint32_t paletteAt = now - FADE_MS;
     uint32_t last = now;
+    auto randFloat = []() { return (float)(esp_random() & 0xFFFF) / 65535.0f; };
 
     while (true) {
         message_animation frame;
         bool gotFrame;
         if (overridden(frameMs, &frame, &gotFrame)) return;
         now = millis();
+        const uint32_t elapsed = now - last;
+        last = now;
         if (gotFrame) {
             animation_drift q = frame.animationParams.drift;
             if (q.palette != p.palette) {
                 fromPalette = p.palette;
                 paletteAt = now;
             }
-            bool newRange = q.minValue != p.minValue || q.maxValue != p.maxValue;
+            bool newTurns = q.turnMinS != p.turnMinS || q.turnMaxS != p.turnMaxS;
             p = q;
-            if (newRange) onward(bright, now, somewhere(), 2500, 4000);
+            if (newTurns) nextTurn = now + turnIn();
             plan();
         }
-        if (now - bright.start >= bright.len) onward(bright, now, somewhere(), 5000, 14000);
-        if (now - tint.start >= tint.len) onward(tint, now, randFloat(), 8000, 20000);
+
+        if ((int32_t)(now - nextTurn) >= 0) {
+            heading = either();
+            nextTurn = now + turnIn();
+        }
+        // at an end it comes round, and outside a range just narrowed it heads in
+        if (x >= highest()) heading = -1.0f;
+        else if (x <= lowest()) heading = 1.0f;
+        const float dt = elapsed / 1000.0f;
+        const float speed = p.speed > 0 ? p.speed : 5;
+        velocity += (heading * speed - velocity) * (1.0f - expf(-dt / TURN_S));
+        x += velocity * dt;
 
         bool dark = false;
         if (restMs > 0) {
@@ -671,21 +681,20 @@ void LedHandler::runDrift() {
         }
         // eased rather than switched, so a rest, the start, and a change of
         // settings that moves this lamp's turn all fade
-        float step = (float)(now - last) / (float)FADE_MS;
-        last = now;
+        float step = (float)elapsed / (float)FADE_MS;
         level = dark ? std::max(0.0f, level - step) : std::min(1.0f, level + step);
         float shown = level * level * (3.0f - 2.0f * level);
 
-        float v = at(bright, now);
+        float v = constrain(x, 0.0f, 255.0f);
         float spread = v * 0.10f;
         flicker += (randFloat() * 2.0f - 1.0f) * spread * 0.3f;
         flicker = constrain(flicker, v - spread, v + spread);
         float out = flicker * shown;
         if (useDistance) out = applyDistanceAttenuation(out, distance, falloff, edge);
 
-        // brighter leans to the palette's far end, as louder singing tends to be higher
-        float lift = highest() > lowest() ? (v - lowest()) / (highest() - lowest()) : 0.5f;
-        float along = 0.5f * lift + 0.5f * at(tint, now);
+        // the colour follows the brightness along the palette, brighter further
+        // along, as louder singing tends to be higher
+        float along = highest() > lowest() ? constrain((v - lowest()) / (highest() - lowest()), 0.0f, 1.0f) : 0.5f;
         CRGB colour = driftColour(p.palette, along, out);
         uint32_t since = now - paletteAt;
         if (fromPalette != p.palette && since < FADE_MS) {
