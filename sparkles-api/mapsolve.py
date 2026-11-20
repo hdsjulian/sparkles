@@ -19,10 +19,11 @@ import random
 import time
 
 MIN_SPOTS_PER_BOARD = 3          # a 2D fix needs three, fewer leaves the board floating
-# Chirps are stamped when queued to I2S, not when they leave the cone, so every
-# distance reads long by whatever the DMA ring holds. That ring is 6 descriptors
-# of 240 frames at 44.1 kHz — 33 ms, or 11 m of air — so the ceiling has to clear
-# that. It was 5 m, which silently pinned the fit and bent the map instead.
+# What every distance reads long by. The emission stamp is sample-exact and the
+# master takes the measured speaker delay off, so this should come out near
+# zero; with no speaker delay set it absorbs the boombox's ~40 ms, 14 m, and the
+# ceiling has to clear that. It was 5 m, which silently pinned the fit and bent
+# the map instead.
 OFFSET_LIMITS = (-1.0, 15.0)
 
 
@@ -120,9 +121,9 @@ def _sweep(boards, spots, by_board, by_spot, offset, dim):
 def _best_offset(boards, spots, pairs):
     """Least-squares additive offset: what every distance reads too long by.
 
-    This is the speaker latency (chirps are stamped when queued to I2S, not when
-    they leave the cone). It is identifiable because a constant shifts every
-    distance equally while the geometry can only scale them.
+    Whatever speaker latency the master did not take off, plus the hanging
+    height a flat map cannot see. It is identifiable because a constant shifts
+    every distance equally while the geometry can only scale them.
     """
     measured = sum(d for _, _, d in pairs)
     model = sum(_dist(boards[bi], spots[si]) for bi, si, _ in pairs)

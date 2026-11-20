@@ -187,7 +187,7 @@ public:
     void handleSend();
     void runAnnounceAddress();
     void runTimerSync();
-    void runTimerSyncAt(int index);
+    bool runTimerSyncAt(int index);
     void runFastResyncAll();
     bool runClapDeviceTimerSync();
     void servicePendingAnnounce();

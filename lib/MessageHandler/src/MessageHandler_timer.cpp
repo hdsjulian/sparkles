@@ -318,7 +318,7 @@ bool MessageHandler::runClapDeviceTimerSync() {
     return confirmed;
 }
 
-void MessageHandler::runTimerSyncAt(int index) {
+bool MessageHandler::runTimerSyncAt(int index) {
     // Race-free version for the resyncs, index passed directly, not via the
     // shared state the announce path also writes.
     //
@@ -365,6 +365,7 @@ void MessageHandler::runTimerSyncAt(int index) {
               undelivered >= RESYNC_GIVE_UP ? ", radio stopped delivering" : "");
         setUnavailable(index);
     }
+    return resyncConfirmed;
 }
 
 void MessageHandler::runTimerSync() {

@@ -210,7 +210,9 @@ void MessageHandler::handleReceive() {
                     // A sync is in flight, so this board cannot be synced right
                     // now — but dropping the announce made it re-announce and
                     // race for a gap. Queue it for the end of the current sync.
-                    if (timerSyncHandle != NULL && eTaskGetState(timerSyncHandle) != eDeleted) {
+                    // A chirp burst likewise: a sync started on top of it drops
+                    // the batch's own resyncs, the emitter's stamps and the replies.
+                    if ((timerSyncHandle != NULL && eTaskGetState(timerSyncHandle) != eDeleted) || distCalHandle != NULL) {
                         if (!pendingAnnounce) {
                             memcpy(pendingAnnounceMac, incomingData.senderAddress, 6);
                             pendingAnnounce = true;
@@ -672,12 +674,10 @@ void MessageHandler::onDataRecv(const esp_now_recv_info * mac, const uint8_t *in
             memcpy(instance.pendingAnnounceMac, mac->src_addr, 6);
             instance.pendingAnnounce = true;
         }
-        // The sound device announces as MSG_SOUND_DEVICE, not MSG_ADDRESS, so it
-        // was dropped here on every sweep — and with it the master's only way to
-        // learn the emitter's address. No address means no delay measurement, no
-        // clock sync, and a chirp burst refused for an unconfirmed clock, for
-        // ever. Let it through: the handler is cheap and it arrives every 2 s at
-        // worst, so it cannot disturb the sync it is passing through.
+        // The sound device's MSG_SOUND_DEVICE is dropped here like everything
+        // else, on purpose: its handler starts the emitter's delay and clock
+        // sync, which must not run on top of this one. It announces every 2 s
+        // until engaged and every 10 s after, so it lands between syncs.
         if (incomingData[0] != MSG_GOT_TIMER) return;
         int syncIndex = instance.getCurrentTimerIndex();
         if (syncIndex < 0 || memcmp(mac->src_addr, instance.addressList[syncIndex].address, 6) != 0) return;
@@ -1185,8 +1185,17 @@ void MessageHandler::runBurstBatches(int commandType) {
 // So every board hears every batch's chirps, and only this batch's reports count.
 bool MessageHandler::runBurstBatch(int commandType, const int* ids, int boardCount) {
     emitBurstStatus("running", 0, burstBoardsMeasured);   // syncing this batch
+    // A board that did not confirm keeps whatever offset it last had, minutes or
+    // hours old, and a stale clock is a consistent wrong distance that no outlier
+    // rule can see. It sits this batch out and keeps the distance it had.
+    int stale = 0;
     for (int k = 0; k < boardCount; k++) {
-        runTimerSyncAt(ids[k]);
+        bool synced = runTimerSyncAt(ids[k]);
+        burstListening[ids[k]] = synced;
+        if (!synced) stale++;
+    }
+    if (stale > 0) {
+        LOG_I("MSG", "batch %d: %d of %d board(s) did not confirm the resync, not measured", burstBatch, stale, boardCount);
     }
     // Starting the chirps stops whatever every board is showing, so leave the
     // last board's green blink (1.5 s) time to finish — the emitter's sync below
@@ -1198,13 +1207,13 @@ bool MessageHandler::runBurstBatch(int commandType, const int* ids, int boardCou
     // out, which reads as tens of metres of flight and is silently discarded
     // downstream. Say so instead of measuring it.
     if (!runClapDeviceTimerSync()) {
+        for (int k = 0; k < boardCount; k++) burstListening[ids[k]] = false;
         emitBurstStatus("failed", burstChirpsHeard, burstBoardsMeasured,
             "emitter clock not confirmed — its chirp timestamps would be meaningless");
         return false;
     }
     memset(chirpEmissions, 0, sizeof(chirpEmissions));
     memset(burstSamples, 0, sizeof(burstSamples));
-    for (int k = 0; k < boardCount; k++) burstListening[ids[k]] = true;
     burstActive = true;
     message_data commandMessage = createCommandMessage(commandType, true);
     pushToSendQueue(commandMessage);
@@ -1469,6 +1478,12 @@ void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, 
         refuse("a resync is still running — chirp again once it is done");
         return;
     }
+    if (allTimerSyncHandle != NULL || (timerSyncHandle != NULL && eTaskGetState(timerSyncHandle) != eDeleted)) {
+        // while a sync runs the radio callback drops every frame but that
+        // board's confirmation: the batch's resyncs, the emitter's stamps, the replies
+        refuse("a sync is still running — chirp again once it is done");
+        return;
+    }
     stopWave();   // no flashes while the boards listen
     // nothing is running to read these, so they are set here: no list is every board
     burstSubset = boardCount > 0;
@@ -1496,6 +1511,7 @@ void MessageHandler::startChirpBurstTask(int commandType, int slot, float xPos, 
             self->resumeAnimationLoop();
         }
         self->distCalHandle = NULL;
+        self->servicePendingAnnounce();   // a board that announced while the burst ran
         vTaskDelete(NULL);
     }, "chirpBurst", 8192, args, 2, &distCalHandle, 1);
 }
