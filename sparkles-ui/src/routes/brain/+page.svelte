@@ -37,19 +37,23 @@
   let simple = true;
   let ease = 0.5;
   let lively = 0.5;
+  // each heartbeat's flare in the lamps, and how far ahead of the beat it is
+  // sent so it lands on it through the lamps' delay
+  let pulse = 0;
+  let pulseLead = 0.2;
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null');
     if (saved) ({ anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
-                  simple, ease, lively } =
+                  simple, ease, lively, pulse, pulseLead } =
       { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
-        simple, ease, lively, ...saved });
+        simple, ease, lively, pulse, pulseLead, ...saved });
   } catch { /* no storage here — defaults are fine */ }
 
   function save() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(
         { anchor, reference, wornValue, maxValue, ppg, model, calm, range, startLevel, up, down,
-          simple, ease, lively }));
+          simple, ease, lively, pulse, pulseLead }));
     } catch { /* not persisted, still works */ }
   }
 
@@ -243,6 +247,7 @@
         reference = p.reference ?? reference; model = p.model ?? model;
         calm = p.calm ?? calm; range = p.range ?? range;
         simple = p.simple ?? simple; ease = p.ease ?? ease; lively = p.lively ?? lively;
+        pulse = p.pulse ?? pulse; pulseLead = p.pulseLead ?? pulseLead;
         if (p.weights) weights = { ...weights, ...p.weights };
         synced = true;
       }
@@ -417,7 +422,7 @@
     <span>lamp {s.value ?? 0}/255</span>
     <span class:bad={running && contact < 2}>contact {contact}/4</span>
     {#if s.session}<span>{Math.round(s.session)}s</span>{/if}
-    {#if s.bpm}<span>{Math.round(s.bpm)} bpm</span>{/if}
+    {#if s.bpm}<span>{pulse > 0 && s.worn ? '♥ ' : ''}{Math.round(s.bpm)} bpm</span>{/if}
     {#if s.battery}<span>headband {Math.round(s.battery)}%</span>{/if}
   </div>
   {#if running && s.worn}
@@ -617,6 +622,23 @@
       : 'at full tension, halves every'} {(Math.LN2 / down).toFixed(1)} s</span>
   </div>
   {/if}
+  <div class="sliders">
+    <span class="sname">Heartbeat</span>
+    <input type="range" min="0" max="0.6" step="0.02" bind:value={pulse}
+           on:change={() => tune({ pulse })} />
+    <span class="sval">{pulse.toFixed(2)}</span>
+    <span class="dim shint">{pulse > 0
+      ? `each beat flares the lamps by ${Math.round(pulse * 100)}% of their brightness, a quarter of full at least`
+      : 'the lamps do not beat with the heart'}{ppg ? '' : ' — needs the pulse sensor'}</span>
+    {#if pulse > 0}
+      <span class="sname">Beat lead</span>
+      <input type="range" min="0" max="0.5" step="0.01" bind:value={pulseLead}
+             on:change={() => tune({ pulseLead })} />
+      <span class="sval">{pulseLead.toFixed(2)} s</span>
+      <span class="dim shint">each flare is sent this long before the beat it is expected on, to
+        land on it through the lamps' delay — more if the light comes late, less if early</span>
+    {/if}
+  </div>
   {#if model === 'follow'}
     <p class="hint">The lamps sit at a brightness and colour that match how calm
       you are right now, and glide there: a little calmer, a little brighter

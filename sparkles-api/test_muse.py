@@ -236,6 +236,7 @@ def absolute():
           and muse._tone(1.0) == 1.0, [muse._tone(v) for v in (0.0, muse.args.start, 1.0)])
 
 
+
 def adapters():
     print("which Bluetooth radio")
     root = tempfile.mkdtemp()
@@ -819,6 +820,107 @@ async def off_head():
     check("and nothing heard yet holds nothing", not held({}, now))
 
 
+def beats():
+    print("heartbeats in the pulse signal")
+    import random
+    rng = random.Random(3)
+    fs = muse.PPG_FS
+    np = muse.np
+
+    def pulse_wave(period, invert, noise, secs=40.0):
+        """A pulse every so often: a steep rise, a slow fall with a dicrotic
+        notch, swelling with the breath, on a wandering baseline, as the
+        forehead sensor counts it or the other way up."""
+        times, t = [], 1.0
+        while t < secs:
+            times.append(t)
+            t += period * (1 + rng.uniform(-0.04, 0.04))
+        amp = 2000.0
+        raw = []
+        for i in range(int(secs * fs)):
+            ti = i / fs
+            v = 0.0
+            sw = 1 + 0.25 * math.sin(2 * math.pi * 0.25 * ti)
+            for b in times:
+                if 0 <= ti - b < 1.5:
+                    u = (ti - b) / 0.12
+                    v += sw * amp * u * math.exp(1 - u)
+                    if ti - b >= 0.3:
+                        u2 = (ti - b - 0.3) / 0.1
+                        v += sw * 0.4 * amp * u2 * math.exp(1 - u2)
+            v += 3 * amp * math.sin(2 * math.pi * 0.1 * ti) + rng.gauss(0, noise * amp)
+            raw.append(int(200000 + (-v if invert else v)))
+        return times, raw
+
+    def detect(raw):
+        """As sample() drives it: packets of six as they arrive, with the
+        radio's jitter, and a step every 0.1 s."""
+        det = muse.Beats()
+        ppg, found, step = [], [], 0.0
+        for i in range(0, len(raw) - 5, 6):
+            arrived = (i + 5) / fs + rng.uniform(0.0, 0.03)
+            det.arrived(6, arrived)
+            ppg += raw[i:i + 6]
+            if arrived < step:
+                continue
+            step += 0.1
+            window = np.asarray(ppg[-int(8 * fs):])
+            bpm = muse._heart_rate(window) if len(window) >= int(6 * fs) else None
+            beat = det.update(window, bpm)
+            if beat:
+                found.append(beat)
+        return found
+
+    for name, period, invert, noise in (("at 70 bpm", 60 / 70, False, 0.05),
+                                        ("counted the other way up", 60 / 70, True, 0.05),
+                                        ("at 50 bpm", 60 / 50, False, 0.05),
+                                        ("at 120 bpm", 60 / 120, False, 0.05),
+                                        ("at 70 bpm in noise", 60 / 70, False, 0.15),
+                                        ("at 120 bpm in noise", 60 / 120, True, 0.15)):
+        times, raw = pulse_wave(period, invert, noise)
+        found = detect(raw)
+        truth = [b for b in times if 8.0 < b < 39.5]    # the rate needs 6 s first
+        got = [t for t, _ in found if t > 8.0]
+        offsets = []
+        for b in truth:
+            near = min(got, key=lambda t: abs(t - b)) if got else None
+            if near is not None and abs(near - b) < period / 2:
+                offsets.append(near - b)
+        mean = sum(offsets) / len(offsets) if offsets else 0.0
+        spread = (sum((o - mean) ** 2 for o in offsets) / len(offsets)) ** 0.5 if offsets else 1.0
+        check(f"every beat found once {name}", abs(len(got) - len(truth)) <= 1 and len(offsets) == len(truth),
+              f"{len(got)} found, {len(offsets)} matched, of {len(truth)}")
+        check(f"each within 40 ms of the last {name}", spread < 0.04, f"spread {spread * 1000:.0f} ms")
+        check(f"close to the pulse's rise {name}", abs(mean) < 0.12, f"mean {mean * 1000:+.0f} ms")
+        check(f"the interval is the heart's {name}",
+              bool(found) and abs(found[-1][1] - period) < 0.05 * period, f"{found[-1][1]:.3f} vs {period:.3f}")
+
+
+def heartbeat():
+    print("bridge flares on the beat")
+    hb = muse_bridge.Heartbeat()
+    # a beat seen 0.3 s after it happened, the next expected 0.8 s after it
+    hb.observe(999.7, 0.8, 0.2, 1000.0)
+    check("the flare waits for the next beat, a lead early",
+          abs(hb.next_at - 1000.3) < 1e-9 and hb.level(1000.0) == 0)
+    hb.tick(1000.29)
+    check("not before", hb.fired_at is None)
+    hb.tick(1000.3)
+    check("on time", hb.fired_at == 1000.3 and hb.level(1000.3) == 1.0)
+    check("and falls away", 0.3 < hb.level(1000.45) < 0.4 and hb.level(1001.5) == 0)
+    hb.observe(999.7, 0.8, 0.2, 1000.4)
+    check("the same beat again changes nothing", abs(hb.next_at - 1001.1) < 1e-9)
+    for now in (1001.1, 1001.9, 1002.7):
+        hb.tick(now)
+    check("carries on for two beats the detector missed, then stops",
+          hb.fired_at == 1001.9 and hb.next_at is None)
+    hb.observe(1002.4, 0.8, 0.2, 1003.5)
+    check("a beat late for its flare is flared at once",
+          hb.fired_at == 1003.5 and hb.next_at > 1003.5)
+    hb.clear()
+    check("off a head there is no flare", hb.level(1004.0) == 0 and hb.next_at is None)
+
+
 HARNESS = """
 import os, sys, asyncio
 sys.path.insert(0, %r)
@@ -1168,6 +1270,8 @@ if __name__ == "__main__":
     shutdown()
     bridge_reconnect()
     bridge_holds()
+    beats()
+    heartbeat()
     music_gate()
     print()
     if failures:

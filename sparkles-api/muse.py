@@ -224,6 +224,12 @@ parser.add_argument("--up",       type=float, default=0.1,
 parser.add_argument("--down",     type=float, default=0.15,
                     help="Degradation factor: the same on the way down (default "
                          "0.15, halfway in 4.6 s)")
+parser.add_argument("--pulse",    type=float, default=0.0,
+                    help="Each heartbeat flares the lamps by this share of their "
+                         "brightness, 0 for none (default 0). Needs --ppg")
+parser.add_argument("--pulse-lead", type=float, default=0.2,
+                    help="Seconds ahead of each expected beat the flare is sent, so "
+                         "it lands on the beat through the lamps' delay (default 0.2)")
 parser.add_argument("--weights",  default=None,
                     help="How much each signal counts, e.g. alpha=2,beta=1,theta=0,"
                          "bpm=1,still=1,emg=1 (default: those, the Balanced preset)")
@@ -725,6 +731,92 @@ def _heart_rate(ppg: np.ndarray):
     return float(k * PPG_FS / len(x) * 60.0)
 
 
+def _pulse_skew(x):
+    """Which way up the sensor counts the pulse: it rises steeply and falls
+    slowly, so the slope of a smoothed copy is skewed toward the rise."""
+    xs = np.convolve(x, np.ones(5) / 5.0, mode="valid")
+    d = np.diff(xs)
+    sd = d.std()
+    return float(np.mean(d ** 3)) / sd ** 3 if sd > 0 else 0.0
+
+
+def _beat_phase(ppg, f, up=1.0):
+    """The last peak of the pulse's fundamental at f Hz, as seconds before the
+    window's last sample, the period, and the detrended window. up is the
+    sensor's way up, which the fit is made on."""
+    x = np.asarray(ppg, dtype=float)
+    i = np.arange(len(x))
+    x = x - np.polyval(np.polyfit(i, x, 2), i)          # the baseline's wander off
+    t = i / PPG_FS
+    w = 2.0 * math.pi * f
+    phase = math.atan2(float(np.sum(up * x * np.sin(w * t))),
+                       float(np.sum(up * x * np.cos(w * t))))
+    period = 1.0 / f
+    k = math.floor((t[-1] - phase / w) / period)
+    return phase / w + k * period - t[-1], period, x
+
+
+class Beats:
+    """Each heartbeat, for a light that beats with the heart.
+
+    Not picked out one by one: the pulse's own fall and its dicrotic notch
+    are slopes of their own, and a detector that once took one for a beat
+    then held the real one off. The beat is the pulse's fundamental instead,
+    at the heart rate the spectrum gives, fitted over the last FIT_S seconds:
+    the notch is a harmonic and the noise averages out. Its peak lags the
+    pulse's rise by about a third of a period, which is taken off, so a beat
+    is roughly the pulse reaching the forehead. The sensor counts the pulse
+    one way up or the other; the rise is steep and the fall slow either way,
+    so the slope's skew, remembered over many steps, says which. Packets
+    arrive in bursts, so sample times come from a clock run at the sensor's
+    rate and pulled gently toward arrival."""
+
+    FIT_S = 3.0         # the window of the fit
+    RATE_MEDIAN = 10    # steps the rate is steadied over: a harmonic must not win a step
+    RISE = 0.3          # of a period, from the pulse's rise to the fundamental's peak
+
+    def __init__(self, fs=PPG_FS):
+        self.dt = 1.0 / fs
+        self.clock = None       # time of the last sample
+        self.rates = []
+        self.skew = 0.0
+        self.up = 1.0
+        self.last = None        # the last beat
+        self.ibi = None
+
+    def arrived(self, n, now):
+        """n samples just came in, the last of them now."""
+        if self.clock is None or abs(self.clock + n * self.dt - now) > 0.15:
+            self.clock = now                   # fresh, or packets were lost
+        else:
+            self.clock += n * self.dt + (now - (self.clock + n * self.dt)) * 0.1
+
+    def update(self, ppg, bpm):
+        """With the spectrum's rate and the samples so far: the beat just
+        passed as (time, interval), or None while the last one stands."""
+        need = int(self.FIT_S / self.dt)
+        if not bpm or self.clock is None or len(ppg) < need:
+            return None
+        self.rates = (self.rates + [bpm])[-self.RATE_MEDIAN:]
+        off, period, x = _beat_phase(np.asarray(ppg)[-need:], float(np.median(self.rates)) / 60.0, self.up)
+        self.skew += (_pulse_skew(x) - self.skew) * 0.1
+        if abs(self.skew) > 0.1:
+            self.up = 1.0 if self.skew > 0 else -1.0
+        t = self.clock + off - self.RISE * period
+        if self.last is None:
+            self.last = t
+            return None
+        since = t - self.last
+        if since < 0.5 * period:
+            return None                  # the same beat, or the fit wobbling
+        self.last = t
+        if since > 1.5 * period:
+            self.ibi = None              # lost the thread: start again quietly
+            return None
+        self.ibi = period
+        return t, period
+
+
 RECORD_DIR = os.environ.get("SPARKLES_RECORDINGS",
                             os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings"))
 RECORD_LIMIT = 180.0    # seconds a test waits for a steady signal and its baseline
@@ -909,6 +1001,9 @@ class Muse:
         self.recording = None       # a guided test under way
         self.recorded = None        # the last test's summary, for the page
         self.session = None         # the log of whoever is wearing it
+        self.beats = Beats()        # each heartbeat, for the flare of light on it
+        self.beat_t = None
+        self.ibi = None
 
     def _log(self, rec):
         """A raw packet or a change into the guided test and session log."""
@@ -1003,6 +1098,7 @@ class Muse:
             return
         samples = _unpack_ppg(bytes(data))
         self.ppg.extend(samples)
+        self.beats.arrived(len(samples), time.monotonic())
         if self.recording or self.session:
             self._log({"type": "ppg", "v": samples})
 
@@ -1080,7 +1176,9 @@ class Muse:
                 self.settle.reset()
                 if value == "absolute":
                     self.settle.level = level
-        elif name in ("start", "up", "down", "calm", "range"):
+        elif name in ("start", "up", "down", "calm", "range", "pulse", "pulse_lead"):
+            if name in ("pulse", "pulse_lead"):
+                value = max(0.0, min(1.0, value))
             setattr(args, name, value)
             log.info("%s set to %.2f", name, value)
             if name == "start" and self.settle.frozen:
@@ -1241,7 +1339,13 @@ class Muse:
 
         bpm = None
         if args.ppg and len(self.ppg) >= int(PPG_FS * 6):
-            bpm = _heart_rate(np.asarray(self.ppg))
+            ppg = np.asarray(self.ppg)
+            bpm = _heart_rate(ppg)
+            beat = self.beats.update(ppg, bpm)
+            if beat:
+                self.beat_t, self.ibi = beat
+                if self.recording or self.session:
+                    self._log({"type": "beat", "t": round(beat[0], 3), "ibi": round(beat[1], 3)})
 
         now = time.monotonic()
         dt = 0.0 if self.last_update is None else min(now - self.last_update, 1.0)
@@ -1311,6 +1415,12 @@ class Muse:
             # where the lamps stand against the calm point, for their colour
             "tone": round(_tone(st["settle"]), 3),
             "scores": st.get("scores", {}),
+            # the last heartbeat, on the clock the bridge shares, and the
+            # interval the next is expected at; the flare itself is the bridge's
+            "beat_t": None if self.beat_t is None else round(self.beat_t, 3),
+            "ibi": None if self.ibi is None else round(self.ibi, 3),
+            "pulse": args.pulse,
+            "pulse_lead": args.pulse_lead,
         }
         if bpm:
             out["bpm"] = round(bpm, 1)

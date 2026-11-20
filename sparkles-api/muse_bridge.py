@@ -11,7 +11,8 @@ lamps. It ignores position and distance entirely — one broadcast, every board
 renders the same brightness, so whatever is powered on lights up. Colour
 rides along as `tone`, where the lamps stand against the calm point, -1..1:
 serial_bridge turns it into the configured shimmer colour at 0, red toward -1
-and white toward 1.
+and white toward 1. With a pulse share set, each heartbeat flares the lamps,
+timed to land on the beat (see Heartbeat).
 
 The mapping is kept dumb on purpose: on a head the lamps shimmer at --min-value
 (about 5%) plus settle's share of the way to --max-value. The lamps are only
@@ -73,6 +74,11 @@ parser.add_argument("--max-value",  type=int, default=200,
                     help="Brightness at settle 1 (default 200)")
 parser.add_argument("--smooth",     type=float, default=0.6,
                     help="Seconds to catch up to a change in settle")
+parser.add_argument("--pulse",      type=float, default=0.0,
+                    help="Each heartbeat flares the lamps by this share of their brightness "
+                         "(default 0, none); a running muse.py's frames carry the live value")
+parser.add_argument("--pulse-lead", type=float, default=0.2,
+                    help="Seconds ahead of each expected beat the flare is sent (default 0.2)")
 parser.add_argument("--diag",       action="store_true",
                     help="Print a full diagnostic line per second on STDERR, while "
                          "still driving the lamps — for running this by hand")
@@ -200,6 +206,62 @@ def _target(s: dict) -> float:
     return args.min_value + (args.max_value - args.min_value) * max(0.0, min(1.0, settle))
 
 
+class Heartbeat:
+    """The flare of light on each heartbeat, timed to land on the beat.
+
+    A beat reaches here a few hundred milliseconds after the heart: the pulse
+    wave to the forehead, the headband's packets, muse.py's frames and this
+    loop, then the serial line and the radio on the way out. So each beat
+    times the next one instead: it is expected an interval later, and the
+    flare is sent a lead earlier than that. The rhythm carries on through a
+    beat or two the detector misses, and stops after that."""
+
+    DECAY = 0.15        # s, the flare's fall
+    CARRY = 2           # beats flared without a detected one
+
+    def __init__(self):
+        self.seen = None        # the last beat taken
+        self.ibi = None
+        self.next_at = None
+        self.left = 0           # flares still allowed on this beat's prediction
+        self.fired_at = None
+
+    def observe(self, beat_t, ibi, lead, now):
+        if beat_t is None or not ibi or beat_t == self.seen:
+            return
+        self.seen, self.ibi = beat_t, ibi
+        self.left = 1 + self.CARRY
+        self.next_at = beat_t + ibi - lead
+        # a beat that arrives after its flare was due is flared now, late
+        # rather than not at all
+        if self.next_at <= now:
+            self.fire(now)
+
+    def tick(self, now):
+        if self.next_at is not None and now >= self.next_at:
+            self.fire(now)
+
+    def fire(self, now):
+        self.fired_at = now
+        self.left -= 1
+        if self.left <= 0:
+            self.next_at = None
+            return
+        self.next_at += self.ibi
+        while self.next_at <= now:      # never two flares in one go
+            self.next_at += self.ibi
+
+    def level(self, now):
+        """The flare right now, 1 on the beat falling to nothing."""
+        if self.fired_at is None:
+            return 0.0
+        age = now - self.fired_at
+        return math.exp(-age / self.DECAY) if 0 <= age < 1.0 else 0.0
+
+    def clear(self):
+        self.__init__()
+
+
 def main():
     global running
 
@@ -216,6 +278,7 @@ def main():
     last_sent = 0.0
     last_status = 0.0
     was_holding = False
+    heartbeat = Heartbeat()
 
     while running:
         next_at += period
@@ -229,19 +292,28 @@ def main():
 
         holding = _holding(s, now)
         settle = float(s.get("settle", 0.0) or 0.0)
+        pulse = float(s.get("pulse", args.pulse) or 0.0)
         if holding:
             # settle already moves over minutes; this only takes the stair-step
             # out of the 10 Hz input so the lamps ramp instead of clicking.
             a = 1.0 - math.exp(-dt / args.smooth) if args.smooth > 0 else 1.0
             value += (_target(s) - value) * a
             tone += (float(s.get("tone", -1.0)) - tone) * a
+            if pulse > 0:
+                heartbeat.observe(s.get("beat_t"), s.get("ibi"),
+                                  float(s.get("pulse_lead", args.pulse_lead) or 0.0), now)
+                heartbeat.tick(now)
         else:
             value = 0.0             # the next visitor's lamps come up from dark
             tone = -1.0
+            heartbeat.clear()
 
+        # the flare on each beat: a share of the brightness, never less than
+        # that share of a quarter of full, so it shows at the faint glow too
+        shown = value + pulse * max(value, 0.25 * args.max_value) * heartbeat.level(now)
         # serial_bridge turns tone into colour around the shimmer colour: red
         # below the calm point, white above it
-        frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, value)))),
+        frame = {"cmd": "aubio_shimmer", "value": int(round(max(0, min(255, shown)))),
                  "tone": round(max(-1.0, min(1.0, tone)), 2)}
         if holding and (frame != last_frame or now - last_sent > RESEND_AFTER):
             _send(frame)
@@ -271,6 +343,8 @@ def main():
                     # worn here means the lamps are the headband's right now
                     "worn":    holding,
                     "bpm":     s.get("bpm"),
+                    "pulse":   pulse,
+                    "ibi":     s.get("ibi"),
                     "battery": s.get("battery"),
                     # what settle is made of, so the page can show why it moves
                     "evidence": s.get("evidence"),
