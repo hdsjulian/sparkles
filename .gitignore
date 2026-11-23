@@ -19,3 +19,6 @@ sparkles-ui/build/
 sparkles-ui/.svelte-kit/
 sparkles-ui/node_modules/
 sparkles-ui/package-lock.json
+
+# hw_test.py writes a report per board here
+hw_reports/
