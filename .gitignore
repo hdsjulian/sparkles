@@ -13,3 +13,6 @@ __pycache__/
 # pi's live credentials, set aside by update.sh across a pull
 auth_config.local.yaml
 auth_config.local.yaml.applied
+
+# hw_test.py writes a report per board here
+hw_reports/
