@@ -59,7 +59,41 @@ _LOG_BUFFER_SIZE  = 2000
 _SERIAL_LOG_PATH  = os.environ.get("SPARKLES_SERIAL_LOG", "/home/julian/sparkles/serial.log")
 # persisted lamp colors, stamped into every music message (hue 0-360, saturation 0-255)
 _COLORS_PATH      = os.environ.get("SPARKLES_COLORS", "/home/julian/sparkles/sparkles-api/colors.json")
-_DEFAULT_COLORS   = {"midi": {"hue": 25, "saturation": 200}, "shimmer": {"hue": 31, "saturation": 255}}
+# shimmer palette -1: its own hue and saturation, else one of SHIMMER_PALETTES
+_DEFAULT_COLORS   = {"midi": {"hue": 25, "saturation": 200},
+                     "shimmer": {"hue": 31, "saturation": 255, "palette": -1}}
+# The drift's palettes, which the mic shimmer can take too: FastLED hue and
+# saturation, dim end first. The same list, in the same order, is in
+# LedHandler.cpp and the web ui's palettes.js; a change goes in all three, new
+# ones at the end so saved choices keep their numbers.
+SHIMMER_PALETTES = (
+    ((21, 255), (14, 128), (7, 0)),         # ember: the shimmer's own, red to white
+    ((200, 220), (240, 170), (20, 90)),     # dusk: violet, rose, peach
+    ((160, 255), (172, 150), (150, 35)),    # moonlight: deep blue to cool white
+    ((128, 255), (112, 170), (96, 60)),     # sea glass: aqua to pale mint
+    ((96, 255), (130, 230), (190, 210)),    # aurora: green, teal, violet
+    ((176, 255), (208, 200), (240, 140)),   # twilight: deep blue, violet, pink
+    ((0, 255), (224, 40), (150, 170)),      # fire and ice: red, pale rose, icy blue
+    ((32, 255), (56, 240), (76, 190)),      # firefly: warm gold to pale lime
+    ((96, 255), (128, 200), (160, 60)),     # moonlit forest: leaf green to moonlight
+    ((0, 255), (18, 255), (36, 210)),       # campfire: deep red, orange, gold, no white
+)
+
+
+def palette_colour(stops, along: float) -> tuple[int, int]:
+    """(hue, saturation) at `along`, 0..1, the way the lamps work it out for the
+    drift: straight between the stops, the short way round the hue wheel."""
+    x = max(0.0, min(1.0, along)) * 2.0
+    i = 1 if x >= 1.0 else 0
+    t = x - i
+    dh = stops[i + 1][0] - stops[i][0]
+    if dh > 128:
+        dh -= 256
+    elif dh < -128:
+        dh += 256
+    hue = (stops[i][0] + round(dh * t)) % 256
+    sat = round(stops[i][1] + (stops[i + 1][1] - stops[i][1]) * t)
+    return hue, sat
 # persisted sleep/wakeup schedule, re-pushed on every serial connect (master RAM loses it on reboot)
 _SCHEDULE_PATH    = os.environ.get("SPARKLES_SCHEDULE", "/home/julian/sparkles/sparkles-api/schedule.json")
 # persisted sleep-test event log — a long test (hours) must survive a page reload,
@@ -573,9 +607,15 @@ class SerialBridge:
                 # dynamics as the original hardcoded 22->8 / 255->0 mapping
                 c = self.colors["shimmer"]
                 scale = float(msg.pop("scale", 0.0) or 0.0)
-                base = int(c["hue"]) * 255 // 360
-                msg["hue"] = max(0, base - int(14 * scale))
-                msg["saturation"] = int(int(c["saturation"]) * (1.0 - scale) + 0.5)
+                palette = int(c.get("palette", -1))
+                if 0 <= palette < len(SHIMMER_PALETTES):
+                    # a palette instead: the pitch picks the point along it,
+                    # the low notes at its dim end, the high ones at its bright
+                    msg["hue"], msg["saturation"] = palette_colour(SHIMMER_PALETTES[palette], scale)
+                else:
+                    base = int(c["hue"]) * 255 // 360
+                    msg["hue"] = max(0, base - int(14 * scale))
+                    msg["saturation"] = int(int(c["saturation"]) * (1.0 - scale) + 0.5)
             elif cmd in ("keyboard_midi", "aubio_midi"):
                 c = self.colors["midi"]
                 msg["hue"] = int(c["hue"]) * 255 // 360  # degrees -> FastLED 0-255

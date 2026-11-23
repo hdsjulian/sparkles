@@ -400,7 +400,7 @@ struct animation_hearth {
 // now and then rests dark. The rests take turns across the room by the synced clock, so never more
 // than a quarter of the lamps are out at once. Runs off one broadcast; the master
 // resends it now and then, which a lamp takes as new settings, not a restart.
-#define DRIFT_PALETTES 5
+#define DRIFT_PALETTES 10
 struct animation_drift {
   uint16_t glowS;      // how long a lamp glows between rests, at least
   uint16_t restS;      // how long it rests dark, 0 never

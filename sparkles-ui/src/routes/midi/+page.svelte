@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { getMidiParams, setMidiParams, getColors, setColors, getAudioLevel, setRmsThresholds, getAddressList } from '$lib/api.js';
   import NoUiSlider from '$lib/components/NoUiSlider.svelte';
+  import { PALETTES, gradient } from '$lib/palettes.js';
 
   let error = '';
   let successMsg = '';
@@ -156,6 +157,13 @@
   let distanceEdge = 50; // % of the centre's brightness a board at the falloff radius gets
   let shimmerHue = 31;
   let shimmerSat = 255;
+  // -1 its own hue and saturation, else one of the drift's palettes
+  let shimmerPalette = -1;
+  // what its own colour does with pitch, as the pi has it: redder and whiter going up
+  $: ownStops = (() => {
+    const base = Math.round(shimmerHue * 255 / 360);
+    return [[base, shimmerSat], [Math.max(0, base - 7), Math.round(shimmerSat / 2)], [Math.max(0, base - 14), 0]];
+  })();
 
   // Slider refs for programmatic update
   let pitchSlider;
@@ -208,6 +216,7 @@
       saturation = c.midi?.saturation ?? saturation;
       shimmerHue = c.shimmer?.hue ?? shimmerHue;
       shimmerSat = c.shimmer?.saturation ?? shimmerSat;
+      shimmerPalette = c.shimmer?.palette ?? -1;
       loaded = true;
     } catch (e) {
       error = `Failed to load MIDI params: ${e.message}`;
@@ -223,6 +232,19 @@
       calibratedMax = 0;
     }
   });
+
+  // straight to the lamps, the next shimmer frame has it
+  async function pickShimmerPalette(i) {
+    error = '';
+    shimmerPalette = i;
+    try {
+      await setColors({ shimmerPalette: i });
+      successMsg = i < 0 ? 'Shimmer back to its own colour' : `Shimmer in ${PALETTES[i].name}`;
+      setTimeout(() => { successMsg = ''; }, 2500);
+    } catch (e) {
+      error = e.message;
+    }
+  }
 
   function applyPreset(inst) {
     rangeMin = inst.min;
@@ -255,7 +277,8 @@
         midiHue: hue,
         midiSaturation: saturation,
         shimmerHue,
-        shimmerSaturation: shimmerSat
+        shimmerSaturation: shimmerSat,
+        shimmerPalette
       });
       successMsg = 'MIDI params saved';
       setTimeout(() => { successMsg = ''; }, 2500);
@@ -413,6 +436,22 @@
 
   <!-- Shimmer (mic) color -->
   <div class="card" style="margin-bottom:1.25rem;">
+    <div class="card-title">Shimmer / Mic colour</div>
+    <div class="palettes">
+      <button class="palette" class:chosen={shimmerPalette < 0} on:click={() => pickShimmerPalette(-1)}>
+        <span class="swatch" style="background:{gradient(ownStops)}"></span>
+        <span>Own colour (default)</span>
+      </button>
+      {#each PALETTES as p, i}
+        <button class="palette" class:chosen={shimmerPalette === i} on:click={() => pickShimmerPalette(i)}>
+          <span class="swatch" style="background:{gradient(p.stops)}"></span>
+          <span>{p.name}</span>
+        </button>
+      {/each}
+    </div>
+    <p class="hint">Low notes sit at the left of the swatch, high ones at the right. The palettes are the drift's;
+      the headband keeps its own colours.</p>
+    {#if shimmerPalette < 0}
     <div class="card-title">Shimmer / Mic Hue (0–360)</div>
     <div class="slider-row" style="margin-bottom:0.75rem;">
       <span class="slider-val">{shimmerHue}</span>
@@ -445,6 +484,7 @@
         />
       </div>
     </div>
+    {/if}
   </div>
 
   <!-- dB Range -->
@@ -675,6 +715,28 @@
   .warn { color: #e9a04f; }
 
   .hint { font-size: 0.85rem; color: var(--color-text-muted); margin-bottom: 0.75rem; }
+  .palettes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .palette {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.4rem;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    background: var(--color-surface);
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    text-align: left;
+  }
+  .palette.chosen { border-color: var(--color-accent); }
+  .swatch { display: block; height: 28px; border-radius: 5px; }
   .muted { color: var(--color-text-muted); font-size: 0.8rem; }
   .live-row { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.75rem; }
   .live-db { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 5rem; }

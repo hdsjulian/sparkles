@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { setSyncAsyncParams, commandStrobeAll, commandBatteryBlinkAll, commandAnimationOff, commandBreath, commandBioluminescence, commandCandleAll, commandHearth, getDrift, setDrift, commandDrift } from '$lib/api.js';
+  import { PALETTES, gradient } from '$lib/palettes.js';
   import { devices, numDevices } from '$lib/stores.js';
   import HueSatPicker from '$lib/components/HueSatPicker.svelte';
   import DistanceWave from '$lib/components/DistanceWave.svelte';
@@ -10,40 +11,6 @@
   let successMsg = '';
 
   // ----- Drift, the idle default -----
-  // the firmware's palettes (LedHandler.cpp), FastLED hue and saturation, dim end first
-  const PALETTES = [
-    { name: 'Ember',     stops: [[21, 255], [14, 128], [7, 0]] },
-    { name: 'Dusk',      stops: [[200, 220], [240, 170], [20, 90]] },
-    { name: 'Moonlight', stops: [[160, 255], [172, 150], [150, 35]] },
-    { name: 'Sea glass', stops: [[128, 255], [112, 170], [96, 60]] },
-    { name: 'Aurora',    stops: [[96, 255], [130, 230], [190, 210]] },
-  ];
-
-  // FastLED's rainbow hue isn't the CSS wheel: yellow sits at 64, not 43
-  function fastledCss(h, s) {
-    const anchors = [0, 30, 60, 120, 180, 240, 270, 330, 360];
-    const i = Math.min(7, Math.floor(h / 32));
-    const deg = anchors[i] + (anchors[i + 1] - anchors[i]) * (h - i * 32) / 32;
-    const sat = s / 255;
-    const f = (n) => {
-      const k = (n + deg / 60) % 6;
-      return Math.round(255 * (1 - sat * Math.max(0, Math.min(k, 4 - k, 1))));
-    };
-    return `rgb(${f(5)}, ${f(3)}, ${f(1)})`;
-  }
-
-  function paletteAt(stops, along) {
-    const x = along * 2;
-    const i = x >= 1 ? 1 : 0;
-    const t = x - i;
-    let dh = stops[i + 1][0] - stops[i][0];
-    if (dh > 128) dh -= 256; else if (dh < -128) dh += 256;
-    const h = ((stops[i][0] + Math.round(dh * t)) % 256 + 256) % 256;
-    return fastledCss(h, stops[i][1] + (stops[i + 1][1] - stops[i][1]) * t);
-  }
-
-  const gradient = (stops) =>
-    `linear-gradient(to right, ${[0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(a => paletteAt(stops, a)).join(', ')})`;
 
   let drift = { min: 20, max: 110, glowS: 60, restS: 30, palette: 0, speed: 5, turnMinS: 4, turnMaxS: 12 };
   let driftSlider;

@@ -1331,6 +1331,33 @@ def music_gate():
           (frames[3]["hue"], frames[3]["saturation"]) == (base, sat), frames[3])
     check("tone never reaches the master", not any("tone" in f for f in frames), frames)
 
+    # the microphone's shimmer in one of the drift's palettes: the pitch picks
+    # the point along it, the headband keeps its own colours
+    sent.clear()
+    b.colors["shimmer"]["palette"] = 4                 # aurora
+    muse_c, aubio = client(b'{"hello": "muse"}\n'), client()
+    for scale in (0.0, 0.5, 1.0):
+        say(aubio, {"cmd": "aubio_shimmer", "value": 100, "scale": scale})
+    say(muse_c, {"cmd": "aubio_shimmer", "value": 100, "tone": 0.0})
+    muse_c.close()
+    aubio.close()
+    frames = [json.loads(s) for s in sent]
+    stops = serial_bridge.SHIMMER_PALETTES[4]
+    check("in a palette, low notes take its dim end", (frames[0]["hue"], frames[0]["saturation"]) == stops[0],
+          frames[0])
+    check("the middle of the range its middle", (frames[1]["hue"], frames[1]["saturation"]) == stops[1],
+          frames[1])
+    check("high notes its bright end", (frames[2]["hue"], frames[2]["saturation"]) == stops[2], frames[2])
+    check("the headband's colour is its own still", (frames[3]["hue"], frames[3]["saturation"]) == (base, sat),
+          frames[3])
+    check("ember is the shimmer's own red to white",
+          serial_bridge.palette_colour(serial_bridge.SHIMMER_PALETTES[0], 0.0) == (21, 255)
+          and serial_bridge.palette_colour(serial_bridge.SHIMMER_PALETTES[0], 1.0) == (7, 0))
+    check("dusk goes the short way round the wheel, past red",
+          serial_bridge.palette_colour(serial_bridge.SHIMMER_PALETTES[1], 0.75)[0] in range(0, 20)
+          or serial_bridge.palette_colour(serial_bridge.SHIMMER_PALETTES[1], 0.75)[0] > 240)
+    b.colors["shimmer"]["palette"] = -1
+
     # switched on with nobody wearing it: blue, behind music and animations
     b._send_queue, b._append_log = queue.Queue(), lambda *a: None
     b._music_at, b.waiting_held_until = 0.0, 0.0

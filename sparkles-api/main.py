@@ -31,7 +31,7 @@ import auth
 import compile as fw_compile
 import distances
 import mapsolve
-from serial_bridge import bridge
+from serial_bridge import bridge, SHIMMER_PALETTES
 
 # chirp distances collected from the mesh, fed by _map_measurement_collector
 map_data = mapsolve.MapMeasurements()
@@ -922,9 +922,12 @@ async def set_colors(
     midiSaturation: int | None = Query(default=None, ge=0, le=255),
     shimmerHue: int | None = Query(default=None, ge=0, le=360),
     shimmerSaturation: int | None = Query(default=None, ge=0, le=255),
+    # -1 its own hue and saturation, else one of the drift's palettes
+    shimmerPalette: int | None = Query(default=None, ge=-1, le=len(SHIMMER_PALETTES) - 1),
 ):
     midi = {k: v for k, v in (("hue", midiHue), ("saturation", midiSaturation)) if v is not None}
-    shimmer = {k: v for k, v in (("hue", shimmerHue), ("saturation", shimmerSaturation)) if v is not None}
+    shimmer = {k: v for k, v in (("hue", shimmerHue), ("saturation", shimmerSaturation),
+                                 ("palette", shimmerPalette)) if v is not None}
     bridge.set_colors(midi=midi or None, shimmer=shimmer or None)
     return _ok()
 
@@ -2080,7 +2083,7 @@ async def set_drift(
     max: int = Query(default=None, ge=0, le=255),
     glowS: int = Query(default=None, ge=0, le=3600),
     restS: int = Query(default=None, ge=0, le=3600),
-    palette: int = Query(default=None, ge=0, le=4),
+    palette: int = Query(default=None, ge=0, le=len(SHIMMER_PALETTES) - 1),
     speed: int = Query(default=None, ge=1, le=60),
     turnMinS: int = Query(default=None, ge=1, le=120),
     turnMaxS: int = Query(default=None, ge=1, le=120),

@@ -551,6 +551,11 @@ static const DriftStop driftPalettes[DRIFT_PALETTES][3] = {
     {{160, 255}, {172, 150}, {150, 35}},  // moonlight: deep blue to cool white
     {{128, 255}, {112, 170}, {96, 60}},   // sea glass: aqua to pale mint
     {{96, 255}, {130, 230}, {190, 210}},  // aurora: green, teal, violet
+    {{176, 255}, {208, 200}, {240, 140}}, // twilight: deep blue, violet, pink
+    {{0, 255}, {224, 40}, {150, 170}},    // fire and ice: red, pale rose, icy blue
+    {{32, 255}, {56, 240}, {76, 190}},    // firefly: warm gold to pale lime
+    {{96, 255}, {128, 200}, {160, 60}},   // moonlit forest: leaf green to moonlight
+    {{0, 255}, {18, 255}, {36, 210}},     // campfire: deep red, orange, gold, no white
 };
 
 static CRGB driftColour(uint8_t palette, float along, float value) {
@@ -571,10 +576,10 @@ static int gcdInt(int a, int b) {
     return a;
 }
 
-// The idle default, the shimmer with nobody singing. Brightness wanders between
-// min and max and the colour along the palette, each towards a new random point
-// over several seconds, eased so it never visibly turns round, with the
-// shimmer's flicker on top. The rests take turns: one slot per lamp, laid out
+// The idle default, the shimmer with nobody singing. Each lamp drifts up or down
+// between min and max at its own pace, turning at random and easing round, its
+// colour following its brightness along the palette, with the shimmer's flicker
+// on top. The rests take turns: one slot per lamp, laid out
 // evenly over a cycle in a shuffled order, each lamp resting at the start of its
 // own, and the cycle stretched until no more than a quarter of the slots start
 // within one rest. So with a quarter cap a lamp glows at least three rests long.
