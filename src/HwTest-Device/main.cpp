@@ -1,6 +1,5 @@
 #include <Arduino.h>
 #include <MyDefines.h>
-#include "soc/rtc.h"
 #include "esp_mac.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -11,14 +10,10 @@
 
 #define MIC_RATE 10000          // same as the chirp recorder
 #define MIC_MAX_MS 2000
-#define XTAL_START_MS 2000      // a crystal that has not started by then is dead
-#define XTAL_CAL_CYCLES 2000    // about 61 ms of the 32k crystal per reading
-#define XTAL_MAX_READINGS 64
 
 const int ledPins[6] = {LEDPINRED1, LEDPINGREEN1, LEDPINBLUE1, LEDPINRED2, LEDPINGREEN2, LEDPINBLUE2};
 
 uint16_t micBuf[MIC_RATE * MIC_MAX_MS / 1000];
-uint32_t xtalCal[XTAL_MAX_READINGS];
 String line;
 int blinkDuty[6];
 bool blinking = false;
@@ -97,32 +92,6 @@ void recordMic(int ms) {
   Serial.println("mic end");
 }
 
-// Starts the 32k crystal and times it against the 40 MHz one for a while. Each
-// reading is rtc_clk_cal's slow clock period in us, Q13.19, 0 when it stalled.
-void measureXtal(int ms) {
-  rtc_clk_32k_enable(true);
-  unsigned long start = millis();
-  long startup = -1;
-  while (millis() - start < XTAL_START_MS) {
-    if (rtc_clk_cal(RTC_CAL_32K_XTAL, 100) != 0) {
-      startup = millis() - start;
-      break;
-    }
-  }
-  int count = 0;
-  if (startup >= 0) {
-    delay(250);  // let the amplitude build before judging the frequency
-    unsigned long begin = millis();
-    while (count < XTAL_MAX_READINGS && millis() - begin < (unsigned long)ms) {
-      xtalCal[count++] = rtc_clk_cal(RTC_CAL_32K_XTAL, XTAL_CAL_CYCLES);
-    }
-  }
-  rtc_clk_32k_enable(false);
-  Serial.printf("xtal startup=%ld cal=", startup);
-  for (int i = 0; i < count; i++) Serial.printf(i ? ",%u" : "%u", xtalCal[i]);
-  Serial.println();
-}
-
 void handleLine(String cmd) {
   cmd.trim();
   if (cmd == "info") {
@@ -140,8 +109,6 @@ void handleLine(String cmd) {
     Serial.println("blink ok");
   } else if (cmd.startsWith("mic ")) {
     recordMic(cmd.substring(4).toInt());
-  } else if (cmd.startsWith("xtal ")) {
-    measureXtal(cmd.substring(5).toInt());
   } else if (cmd.length()) {
     Serial.printf("error unknown command %s\n", cmd.c_str());
   }

@@ -1,15 +1,17 @@
 """
 Hardware test for a lamp board on usb: flashes HwTest_Device, checks the
-microphone, both LEDs and the 32k crystal, and when the mic and LEDs pass puts
-Client_Device back on. A failed crystal is reported but does not hold a board
-back, the lamps never use it (docs/adr/0008). Every board gets a report in
-hw_reports/.
+microphone and both LEDs, and when they pass puts Client_Device back on. Every
+board gets a report in hw_reports/. The 32k crystal is not tested, the lamps
+never use it (docs/adr/0008).
 
-  python3 hw_test.py --camera list          the cameras ffmpeg can see
-  python3 hw_test.py --camera-check 1       one picture to aim by, and whether it sees colour
-  python3 hw_test.py --camera 1             test the board on usb, LEDs judged by the camera
-  python3 hw_test.py                        the same, LEDs judged by you
-  python3 hw_test.py --camera 1 --loop      one board after another
+  python3 hw_test.py --camera list                    the cameras ffmpeg can see
+  python3 hw_test.py --camera-check "HUE HD Camera"   one picture to aim by, and whether it sees colour
+  python3 hw_test.py --camera "HUE HD Camera"         test the board on usb, LEDs judged by the camera
+  python3 hw_test.py                                  the same, LEDs judged by you
+  python3 hw_test.py --no-led                         only the mic
+  python3 hw_test.py --camera "HUE HD Camera" --loop  one board after another
+
+--no-mic and --no-led leave a test out; a board then passes on the one that ran.
 
 The microphone hears a tone from the mac's speaker, so keep the board near it
 and the volume up.
@@ -17,6 +19,7 @@ and the volume up.
 import argparse
 import csv
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -42,7 +45,6 @@ REPORT_DIR = os.path.join(HERE, "hw_reports")
 TEST_ENV = "HwTest_Device"
 CLIENT_ENV = "Client_Device"
 ESPRESSIF_VID = 0x303A
-XTAL_HZ = 32768
 EYE_DUTY = 80
 FAIL_BLINK = "blink 60 0 0 60 0 0"
 
@@ -58,10 +60,7 @@ LED_STEPS = [
     ("led2 red", 3, 0), ("led2 green", 4, 1), ("led2 blue", 5, 2),
 ]
 CHANNELS = ["red", "green", "blue"]
-# the crystal last: if it takes the board down for good, the rest is already measured
-TESTS = [("mic", "microphone"), ("leds", "LEDs"), ("xtal", "32k crystal")]
-# reported, but a board that fails only these still gets Client_Device, which runs on RC_SLOW
-NOT_BLOCKING = {"xtal"}
+TESTS = [("mic", "microphone"), ("leds", "LEDs")]
 # what an ESP32 prints when it panics or restarts
 CRASH_WORDS = ("Guru Meditation", "abort()", "Backtrace", "rst:0x", "Brownout", "panic", "WDT")
 
@@ -74,11 +73,20 @@ def build(env):
         sys.exit(f"{RED}Build of {env} failed{RESET}")
 
 
-def flash(env, port):
-    result = subprocess.run(["pio", "run", "-e", env, "-t", "upload", "--upload-port", port],
-                            cwd=HERE, capture_output=True, text=True)
-    found = re.search(r"MAC: ([0-9a-fA-F:]{17})", result.stdout)
-    return result.returncode == 0, found.group(1).lower() if found else None, result.stdout + result.stderr
+def flash(env, port, attempts=3):
+    # the S3's own usb drops an upload now and then, the next one usually goes through
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(["pio", "run", "-e", env, "-t", "upload", "--upload-port", port],
+                                cwd=HERE, capture_output=True, text=True)
+        found = re.search(r"MAC: ([0-9a-fA-F:]{17})", result.stdout)
+        if result.returncode == 0 or attempt == attempts:
+            return result.returncode == 0, found.group(1).lower() if found else None, result.stdout + result.stderr
+        fatal = re.findall(r"A fatal error occurred: (.+)", result.stdout + result.stderr)
+        print(f"{YELLOW}  upload failed ({fatal[-1] if fatal else 'see the output'}), trying again{RESET}")
+        deadline = time.time() + 10
+        while not os.path.exists(port) and time.time() < deadline:
+            time.sleep(0.5)
+        time.sleep(1)
 
 
 def git_commit():
@@ -87,6 +95,17 @@ def git_commit():
                              cwd=HERE, capture_output=True, text=True).stdout.splitlines()
     dirty = any(not line.endswith(".DS_Store") for line in changes)
     return head + ("-dirty" if dirty else "")
+
+
+def lock_port(port):
+    # two runs on one port knock each other off usb, one flashing under the other's test
+    f = open(os.path.join(tempfile.gettempdir(), f"hw_test-{os.path.basename(port)}.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
 
 
 def board_ports():
@@ -230,36 +249,6 @@ class Board:
         if len(samples) != n:
             raise RuntimeError(f"the mic sent {len(samples)} of {n} samples")
         return samples, (n - 1) * 1e6 / span
-
-
-def test_xtal(board, args):
-    fields = parse_fields(board.command(f"xtal {args.xtal_ms}", timeout=args.xtal_ms / 1000 + 5))
-    startup = int(fields["startup"])
-    cals = [int(c) for c in fields.get("cal", "").split(",") if c]
-    result = {"startup_ms": startup if startup >= 0 else None, "readings": len(cals), "stalled": cals.count(0)}
-    if startup < 0:
-        result.update(passed=False, summary="does not oscillate within 2 s")
-        return result
-    # each reading is the crystal's period in us, Q13.19, timed against the 40 MHz crystal
-    ppm = [(1e6 * (1 << 19) / c / XTAL_HZ - 1) * 1e6 for c in cals if c]
-    if not ppm:
-        result.update(passed=False, summary=f"started after {startup} ms, then stalled in every reading")
-        return result
-    mean = sum(ppm) / len(ppm)
-    spread = max(ppm) - min(ppm)
-    hz = XTAL_HZ * (1 + mean / 1e6)
-    result.update(hz=round(hz, 3), ppm=round(mean, 1), spread_ppm=round(spread, 1))
-    problems = []
-    if result["stalled"]:
-        problems.append(f"stalled in {result['stalled']} of {len(cals)} readings")
-    if abs(mean) > args.xtal_ppm:
-        problems.append(f"{mean:+.0f} ppm off {XTAL_HZ} Hz")
-    if spread > args.xtal_spread:
-        problems.append(f"wanders by {spread:.0f} ppm")
-    result["passed"] = not problems
-    result["summary"] = "; ".join(problems) if problems else \
-        f"{hz:.2f} Hz ({mean:+.1f} ppm), steady to {spread:.1f} ppm, started in {startup} ms"
-    return result
 
 
 def tone_level(samples, rate, hz):
@@ -555,13 +544,12 @@ def write_report(folder, report):
     with open(summary, "a", newline="") as f:
         out = csv.writer(f)
         if new:
-            out.writerow(["time", "mac", "verdict", "battery_v", "xtal_ppm", "xtal_spread_ppm", "mic_rise_db",
-                          "mic_bias", "leds", "problems", "commit", "report"])
+            out.writerow(["time", "mac", "verdict", "battery_v", "mic_rise_db", "mic_bias", "leds", "problems",
+                          "commit", "report"])
         problems = [f"{label}: {tests[k]['summary']}" for k, label in TESTS if k in tests and not tests[k]["passed"]]
         if "error" in report:
             problems.append(report["error"])
         out.writerow([report["time"], report["mac"], report["verdict"], info.get("battery", ""),
-                      tests.get("xtal", {}).get("ppm", ""), tests.get("xtal", {}).get("spread_ppm", ""),
                       tests.get("mic", {}).get("rise_db", ""), tests.get("mic", {}).get("bias", ""),
                       "pass" if tests.get("leds", {}).get("passed") else ("fail" if "leds" in tests else ""),
                       " | ".join(problems), report["commit"], os.path.relpath(folder, REPORT_DIR)])
@@ -612,7 +600,6 @@ def test_board(port, args, camera):
                 lambda: test_mic(board, args, folder)),
         "leds": ("LEDs, one channel at a time...",
                  lambda: test_leds_camera(board, camera, args, folder) if camera else test_leds_by_eye(board)),
-        "xtal": ("32k crystal...", lambda: test_xtal(board, args)),
     }
     try:
         info = board.connect()
@@ -630,19 +617,14 @@ def test_board(port, args, camera):
                 tests[key] = crash_result(board, label, e)
             show_result(label, tests[key])
             if tests[key].get("lost"):
-                if key in NOT_BLOCKING:
-                    break
                 raise TimeoutError(f"the board never came back after the {label} test")
     except (TimeoutError, RuntimeError, serial.SerialException, OSError) as e:
         report["error"] = str(e)
         print(f"  {RED}✘ stopped: {e}{RESET}")
 
-    passed = "error" not in report and all(t["passed"] for k, t in tests.items() if k not in NOT_BLOCKING)
-    noted = [label for k, label in TESTS if k in NOT_BLOCKING and k in tests and not tests[k]["passed"]]
+    passed = "error" not in report and all(t["passed"] for t in tests.values())
     if passed:
         board.close()
-        if noted:
-            print(f"{YELLOW}  the {', '.join(noted)} failed, which the lamps do not use, so {CLIENT_ENV} goes on anyway{RESET}")
         print(f"Flashing {CLIENT_ENV}...")
         ok, _, output = flash(CLIENT_ENV, port)
         report["client"] = {"flashed": ok}
@@ -653,8 +635,7 @@ def test_board(port, args, camera):
                 report["client"].update(battery_v=battery[0], battery_pct=battery[1])
         else:
             print(f"{RED}Upload of {CLIENT_ENV} failed:{RESET}\n{output[-2000:]}")
-        report["verdict"] = ", ".join(["PASS"] + [f"{label} failed" for label in noted]
-                                      + ([] if ok else ["client flash failed"]))
+        report["verdict"] = "PASS" if ok else "PASS, client flash failed"
     else:
         try:
             if board.ser is not None:
@@ -709,11 +690,9 @@ def main():
     parser.add_argument("--camera", metavar="DEVICE", help="judge the LEDs by this camera, index or name from '--camera list'")
     parser.add_argument("--camera-check", metavar="DEVICE", help="save one picture to aim the camera by, and stop")
     parser.add_argument("--camera-fps", type=int, default=30, help="a frame rate the camera supports (default 30)")
-    parser.add_argument("--skip", default="", help="tests to leave out, comma separated: mic, leds, xtal")
+    parser.add_argument("--no-mic", action="store_true", help="leave out the microphone test")
+    parser.add_argument("--no-led", action="store_true", help="leave out the LED test")
     parser.add_argument("--no-compile", action="store_true", help="flash the last builds")
-    parser.add_argument("--xtal-ms", type=int, default=3000, help="how long to time the 32k crystal (default 3000)")
-    parser.add_argument("--xtal-ppm", type=float, default=500, help="how far off 32768 Hz it may run (default 500 ppm)")
-    parser.add_argument("--xtal-spread", type=float, default=50, help="how much it may wander between readings (default 50 ppm)")
     parser.add_argument("--tone", type=int, default=1500, help="the tone the mac plays, Hz (default 1500)")
     parser.add_argument("--mic-ms", type=int, default=1000, help="length of each mic recording, at most 2000 (default 1000)")
     parser.add_argument("--mic-db", type=float, default=12, help="how far the tone has to stand over silence (default 12 dB)")
@@ -723,10 +702,7 @@ def main():
     parser.add_argument("--led-pixels", type=int, default=15, help="lit pixels a channel needs to count as working (default 15)")
     parser.add_argument("--led-apart", type=float, default=20, help="pixels between the LEDs before each must light at its own (default 20)")
     args = parser.parse_args()
-    args.skip = {s.strip() for s in args.skip.split(",") if s.strip()}
-    unknown = args.skip - {k for k, _ in TESTS}
-    if unknown:
-        parser.error(f"unknown test {', '.join(unknown)}, the tests are mic, leds, xtal")
+    args.skip = {key for key, off in (("mic", args.no_mic), ("leds", args.no_led)) if off}
 
     if (args.camera or args.camera_check) and not shutil.which("ffmpeg"):
         sys.exit("The camera needs ffmpeg: brew install ffmpeg")
@@ -757,8 +733,14 @@ def main():
     try:
         while True:
             port = wait_for_board(args.port)
+            lock = lock_port(port)
+            if lock is None:
+                sys.exit(f"{RED}another hw_test.py is testing {port} right now{RESET}")
             tested += 1
-            passed += test_board(port, args, camera)
+            try:
+                passed += test_board(port, args, camera)
+            finally:
+                lock.close()
             if not args.loop:
                 break
             print(f"{passed} of {tested} boards passed")
