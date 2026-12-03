@@ -3,9 +3,10 @@
 # flashes it there, saying what it does at every step so a failure shows where.
 # The sparkles service is started again whatever happens.
 #
-# usage: python3 flash_master.py [firmware dir] [--host 10.42.0.1]
+# usage: [PI_MODEL=pi5] python3 flash_master.py [firmware dir] [--host 10.42.0.1]
 #   the firmware dir defaults to ~/sparkles-field/master-fw and holds
 #   bootloader.bin, partitions.bin, boot_app0.bin and firmware.bin
+#   PI_MODEL is zero2w (the default) or pi5, as for push_to_pi.sh
 
 import argparse
 import hashlib
@@ -25,7 +26,10 @@ PI_PASS = os.environ.get("PI_PASS", "raspi")
 ADMIN_PASS = os.environ.get("ADMIN_PASS", "admin")
 HOSTS = ["sparkles.local", "10.42.0.1"]
 PI_PYTHON = "/home/julian/myenv/bin/python3"
-ESPTOOL = "/home/julian/.platformio/packages/tool-esptoolpy/esptool.py"
+PI_MODEL = os.environ.get("PI_MODEL", "zero2w")
+# the Zero has esptool in its venv, the Pi 5 the one PlatformIO brought
+ESPTOOL = {"zero2w": "-m esptool",
+           "pi5": "/home/julian/.platformio/packages/tool-esptoolpy/esptool.py"}.get(PI_MODEL)
 REMOTE_DIR = "/tmp/master-fw"
 IMAGES = [("0x0000", "bootloader.bin"), ("0x8000", "partitions.bin"),
           ("0xe000", "boot_app0.bin"), ("0x10000", "firmware.bin")]
@@ -193,6 +197,8 @@ def main():
     parser.add_argument("firmware", nargs="?", default="~/sparkles-field/master-fw")
     parser.add_argument("--host", help="the pi; sparkles.local, then 10.42.0.1 if not given")
     args = parser.parse_args()
+    if ESPTOOL is None:
+        sys.exit(f"PI_MODEL has to be zero2w or pi5, not {PI_MODEL}")
     fw = os.path.expanduser(args.firmware)
 
     step(f"Firmware in {fw}")
@@ -242,9 +248,9 @@ def main():
     if not ports:
         fail("no /dev/sparkles and no /dev/ttyACM*: is the master plugged into the pi?")
     port = "/dev/sparkles" if "/dev/sparkles" in ports else ports[0]
-    code, _ = remote(ip, f"test -x {PI_PYTHON} && test -f {ESPTOOL}", 30)
+    code, _ = remote(ip, f"{PI_PYTHON} {ESPTOOL} version >/dev/null", 30)
     if code != 0:
-        fail(f"missing on the pi: {PI_PYTHON} or {ESPTOOL}")
+        fail(f"no esptool on the pi: {PI_PYTHON} {ESPTOOL} (PI_MODEL is {PI_MODEL})")
     ok(f"esptool there, flashing through {port}")
 
     try:

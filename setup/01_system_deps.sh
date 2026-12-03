@@ -1,12 +1,19 @@
 #!/bin/bash
 # Install system-level dependencies
-# Pi Zero 2 W: headless, so no Chromium, X or Node. The web ui is built on the
-# mac and shipped by push_to_pi.sh. Whatever apt has prebuilt comes from apt:
-# compiling on a Zero takes ages and 512 MB. python-rtmidi has no pip wheel for
-# the Pi's Python 3.13, so apt's satisfies the requirement in the venv.
+# Whatever apt has prebuilt comes from apt: compiling on a Zero takes ages and
+# 512 MB. python-rtmidi has no pip wheel for the Pi's Python 3.13, so apt's
+# satisfies the requirement in the venv.
+# A Zero 2 W is headless, no Chromium, X or Node: the web ui is built on the mac
+# and shipped by push_to_pi.sh. A Pi 5 runs the kiosk and builds its own.
 set -e
+. "$(dirname "$0")/pi_model.sh"
 
 echo "=== [1/6] System Dependencies ==="
+
+KIOSK=()
+if [ "$PI_MODEL" = pi5 ]; then
+    KIOSK=(chromium openbox xorg xinit unclutter-xfixes xprintidle i2c-tools gnupg)
+fi
 
 sudo apt update
 sudo apt install -y \
@@ -26,7 +33,19 @@ sudo apt install -y \
     curl \
     ca-certificates \
     avahi-daemon \
-    avahi-utils
+    avahi-utils \
+    "${KIOSK[@]}"
+
+# Node.js 20 via NodeSource, for the Pi 5's own web ui builds
+if [ "$PI_MODEL" = pi5 ]; then
+    if ! command -v node &>/dev/null || [ "$(node -e 'process.stdout.write(process.version.slice(1).split(".")[0])')" -lt 20 ]; then
+        echo ">> Installing Node.js 20"
+        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+        sudo apt install -y nodejs
+    else
+        echo ">> Node.js $(node --version) already installed"
+    fi
+fi
 
 # Fix locale — use system default if en_US not available
 if locale -a 2>/dev/null | grep -q "en_US.utf8"; then

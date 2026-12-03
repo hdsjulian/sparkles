@@ -1,6 +1,5 @@
 #!/bin/bash
-# A headless Zero 2 W: memory back from the graphics, swap for the rest, and a
-# system log that survives a power cut.
+# A headless Zero 2 W: memory back from the graphics and swap for the rest.
 set -e
 
 echo "=== Headless Zero 2 W ==="
@@ -27,19 +26,5 @@ if ! grep -q "^gpu_mem=" "$CONFIG"; then
     printf '\n[all]\n# headless: least memory to the graphics\ngpu_mem=16\n' >> "$CONFIG"
 fi
 echo ">> $CONFIG: KMS off, gpu_mem=16 (takes effect at the next boot)"
-
-# The Pi 5 kept its log in memory only, and a power cut took the reason it
-# would not boot with it. Kept on disk now, capped.
-mkdir -p /var/log/journal /etc/systemd/journald.conf.d
-cat > /etc/systemd/journald.conf.d/sparkles.conf << 'EOF'
-[Journal]
-Storage=persistent
-SystemMaxUse=64M
-EOF
-systemctl restart systemd-journald
-echo ">> System log kept on disk, at most 64 MB"
-
-# the headband's Bluetooth dongle once came up soft-blocked
-rfkill unblock bluetooth 2>/dev/null || true
 
 echo "=== Headless setup done ==="

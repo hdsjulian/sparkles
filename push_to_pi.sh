@@ -8,8 +8,11 @@
 # one by one and never more than five away at once. Ctrl-C during that stops
 # the asking; boards already away finish on their own.
 #
-# The web ui is built here and shipped along: a Pi Zero 2 W has neither the
-# memory nor a Node for it.
+# PI_MODEL says which Pi this goes to, zero2w (the default) or pi5. A Zero 2 W
+# gets the web ui built here and shipped along, it has neither the memory nor a
+# Node for it. A Pi 5 builds its own and shows it in the kiosk. The Pi is asked
+# what it is before anything is copied, and a setting that does not match stops
+# here: set up headless, a Pi 5 would lose its screen.
 #
 # --setup installs a fresh Raspberry Pi OS Lite from scratch: clones the code
 # from the bundle and runs setup.sh, which needs internet on the Pi for apt and
@@ -17,7 +20,7 @@
 # an old Pi, as in ~/pi-rescue: brain, MIDI, colours, schedule, speaker, air,
 # the login key and the guided test recordings.
 #
-# usage: bash push_to_pi.sh [--setup] [--restore DIR] [--firmware] [pi-host]
+# usage: [PI_MODEL=pi5] bash push_to_pi.sh [--setup] [--restore DIR] [--firmware] [pi-host]
 #   pi-host defaults to julian@sparkles.local (or $PI_HOST); on the Sparkles
 #   hotspot use julian@10.42.0.1
 
@@ -37,6 +40,12 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$RESTORE" ] && [ ! -d "$RESTORE" ]; then
     echo "FAILED: no folder $RESTORE to restore from"
+    exit 1
+fi
+
+PI_MODEL="${PI_MODEL:-zero2w}"
+if [ "$PI_MODEL" != zero2w ] && [ "$PI_MODEL" != pi5 ]; then
+    echo "FAILED: PI_MODEL has to be zero2w or pi5, not $PI_MODEL"
     exit 1
 fi
 
@@ -83,6 +92,20 @@ FW=/tmp/sparkles-firmware
 UI_TAR=/tmp/sparkles-ui-build.tgz
 RESTORE_TAR=/tmp/sparkles-restore.tgz
 
+echo "=== Asking $PI what it is ==="
+BOARD="$("${SSH[@]}" "$PI" "tr -d '\0' < /proc/device-tree/model")" || explain $?
+case "$BOARD" in
+    *"Zero 2"*) SEEN=zero2w ;;
+    *"Pi 5"*)   SEEN=pi5 ;;
+    *)          SEEN="" ;;
+esac
+if [ "$SEEN" != "$PI_MODEL" ]; then
+    echo "FAILED: PI_MODEL is $PI_MODEL, but $PI is a ${BOARD:-board that does not say what it is}"
+    [ -z "$SEEN" ] || echo "        PI_MODEL=$SEEN bash push_to_pi.sh deploys to it"
+    exit 1
+fi
+echo "$BOARD"
+
 if [ "$FIRMWARE" = "1" ]; then
     if [ -n "$(git -C "$REPO" status --porcelain -- src lib platformio.ini)" ]; then
         echo "note: src/, lib/ or platformio.ini have uncommitted changes. They go into the"
@@ -97,33 +120,35 @@ if [ "$FIRMWARE" = "1" ]; then
     cp ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin "$FW/master/"
 fi
 
-echo "=== Building the web ui ==="
-UI="$REPO/sparkles-ui"
-# an old node earlier on the PATH (node@14, its icu long gone) hid a working one.
-# The braces keep bash's own "Abort trap" about the crash out of the output.
-if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
-    for d in /opt/homebrew/bin /usr/local/bin; do
-        if { "$d/node" -v >/dev/null 2>&1; } 2>/dev/null; then PATH="$d:$PATH"; break; fi
-    done
+if [ "$PI_MODEL" = zero2w ]; then
+    echo "=== Building the web ui ==="
+    UI="$REPO/sparkles-ui"
+    # an old node earlier on the PATH (node@14, its icu long gone) hid a working one.
+    # The braces keep bash's own "Abort trap" about the crash out of the output.
+    if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
+        for d in /opt/homebrew/bin /usr/local/bin; do
+            if { "$d/node" -v >/dev/null 2>&1; } 2>/dev/null; then PATH="$d:$PATH"; break; fi
+        done
+    fi
+    if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
+        echo "FAILED: no working node on this mac, brew install node"
+        exit 1
+    fi
+    if [ -n "$(git -C "$REPO" status --porcelain -- sparkles-ui)" ]; then
+        echo "note: sparkles-ui has uncommitted changes. They go into the website, but"
+        echo "      the Pi's own code only gets what is committed."
+    fi
+    if [ ! -d "$UI/node_modules" ] || [ "$UI/package.json" -nt "$UI/node_modules/.package-lock.json" ]; then
+        (cd "$UI" && npm install --legacy-peer-deps --silent)
+    fi
+    if ! (cd "$UI" && npm run build) > /tmp/sparkles-ui-build.log 2>&1; then
+        tail -20 /tmp/sparkles-ui-build.log
+        echo "FAILED: the web ui did not build"
+        exit 1
+    fi
+    # no mac metadata: the Pi's tar would complain about every file
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$UI_TAR" -C "$UI" build
 fi
-if ! { (node -v) >/dev/null 2>&1; } 2>/dev/null; then
-    echo "FAILED: no working node on this mac, brew install node"
-    exit 1
-fi
-if [ -n "$(git -C "$REPO" status --porcelain -- sparkles-ui)" ]; then
-    echo "note: sparkles-ui has uncommitted changes. They go into the website, but"
-    echo "      the Pi's own code only gets what is committed."
-fi
-if [ ! -d "$UI/node_modules" ] || [ "$UI/package.json" -nt "$UI/node_modules/.package-lock.json" ]; then
-    (cd "$UI" && npm install --legacy-peer-deps --silent)
-fi
-if ! (cd "$UI" && npm run build) > /tmp/sparkles-ui-build.log 2>&1; then
-    tail -20 /tmp/sparkles-ui-build.log
-    echo "FAILED: the web ui did not build"
-    exit 1
-fi
-# no mac metadata: the Pi's tar would complain about every file
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$UI_TAR" -C "$UI" build
 
 if [ -n "$RESTORE" ]; then
     # the logins stay as git has them: the users file was not among what was saved
@@ -139,9 +164,11 @@ fi
 echo "=== Bundling $BRANCH ==="
 git -C "$REPO" bundle create "$BUNDLE" "$BRANCH"
 
-echo "=== Copying bundle and web ui to $PI ==="
+echo "=== Copying to $PI ==="
 "${SCP[@]}" "$BUNDLE" "$PI:/tmp/sparkles-update.bundle" || explain $?
-"${SCP[@]}" "$UI_TAR" "$PI:$UI_TAR" || explain $?
+if [ "$PI_MODEL" = zero2w ]; then
+    "${SCP[@]}" "$UI_TAR" "$PI:$UI_TAR" || explain $?
+fi
 if [ -n "$RESTORE" ]; then
     "${SCP[@]}" "$RESTORE_TAR" "$PI:$RESTORE_TAR" || explain $?
 fi
@@ -169,11 +196,13 @@ if [ "$FIRMWARE" = "1" ]; then
     # again, flashed or not; only then does a failed flash end this script,
     # before any board has been asked. esptool is called directly with what
     # `pio run -v -e Master_Pi -t upload` uses: pio can't flash a binary it did
-    # not build, with -t nobuild this platform leaves the offsets out.
+    # not build, with -t nobuild this platform leaves the offsets out. The Zero has
+    # esptool in its venv, the Pi 5 the one PlatformIO brought.
+    [ "$PI_MODEL" = pi5 ] && ESPTOOL='~/.platformio/packages/tool-esptoolpy/esptool.py' || ESPTOOL='-m esptool'
     FLASH="cp $FW/client.bin sparkles-api/firmware.bin && \
       echo '$PI_PASS' | sudo -S -p '' systemctl stop sparkles && \
       flashed=0 && \
-      if (cd $FW/master && /home/julian/myenv/bin/python3 -m esptool \
+      if (cd $FW/master && /home/julian/myenv/bin/python3 $ESPTOOL \
             --chip esp32s3 --port /dev/sparkles --baud 921600 --before default_reset --after hard_reset \
             write_flash -z --flash_mode dio --flash_freq 80m --flash_size detect \
             0x0000 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin) && \
@@ -187,9 +216,12 @@ fi
 # on-disk update.sh may predate the offline logic). Then run it; its own bundle
 # pull is a harmless already-up-to-date no-op. -t streams sudo/npm output back.
 # the web ui swapped in whole, so a page is never served half old, half new
-UNPACK="rm -rf sparkles-ui/build.new && mkdir -p sparkles-ui/build.new && \
-  tar -xzf $UI_TAR -C sparkles-ui/build.new --strip-components=1 && \
-  rm -rf sparkles-ui/build && mv sparkles-ui/build.new sparkles-ui/build && "
+UNPACK=""
+if [ "$PI_MODEL" = zero2w ]; then
+    UNPACK="rm -rf sparkles-ui/build.new && mkdir -p sparkles-ui/build.new && \
+      tar -xzf $UI_TAR -C sparkles-ui/build.new --strip-components=1 && \
+      rm -rf sparkles-ui/build && mv sparkles-ui/build.new sparkles-ui/build && "
+fi
 RESTORED=""
 if [ -n "$RESTORE" ]; then
     RESTORED="tar -xzf $RESTORE_TAR -C sparkles-api && echo 'settings restored' && "
@@ -201,7 +233,7 @@ if [ "$SETUP" = "1" ]; then
     # pulling a branch GitHub may not have. setup.sh needs internet on the Pi.
     # Raspberry Pi OS Lite comes without git, and the clone is before setup.sh.
     ORIGIN_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
-    echo "=== Installing on $PI: clone, web ui, setup.sh (apt and pip, a while on a Zero) ==="
+    echo "=== Installing on $PI: clone, setup.sh (apt and pip, a while on a Zero) ==="
     "${SSH[@]}" -t "$PI" "set -e; \
       command -v git >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq git; }; \
       if [ ! -d ~/sparkles/.git ]; then \
@@ -211,9 +243,15 @@ if [ "$SETUP" = "1" ]; then
       else \
         git -C ~/sparkles pull -q /tmp/sparkles-update.bundle '$BRANCH'; \
       fi && \
-      cd ~/sparkles && $UNPACK sudo bash ~/sparkles/setup.sh && $RESTORED bash ~/sparkles/update.sh" || explain $?
-    echo "=== Done. Reboot the Pi when ready (ssh $PI sudo reboot): graphics memory and the"
-    echo "    wifi fallback take effect then. Without WLIAN in range it opens Sparkles (10.42.0.1)"
+      cd ~/sparkles && $UNPACK sudo PI_MODEL=$PI_MODEL bash ~/sparkles/setup.sh && \
+      $RESTORED PI_MODEL=$PI_MODEL bash ~/sparkles/update.sh" || explain $?
+    if [ "$PI_MODEL" = pi5 ]; then
+        echo "=== Done. Reboot the Pi when ready (ssh $PI sudo reboot): the display, the kiosk"
+        echo "    and the wifi fallback take effect then. Without WLIAN in range it opens Sparkles (10.42.0.1)"
+    else
+        echo "=== Done. Reboot the Pi when ready (ssh $PI sudo reboot): graphics memory and the"
+        echo "    wifi fallback take effect then. Without WLIAN in range it opens Sparkles (10.42.0.1)"
+    fi
     exit 0
 fi
 
@@ -226,7 +264,7 @@ echo "=== Pulling bundle + running update.sh on $PI ==="
     cp sparkles-api/auth_config.yaml sparkles-api/auth_config.local.yaml && \
     git checkout -- sparkles-api/auth_config.yaml; \
   fi && \
-  git pull /tmp/sparkles-update.bundle '$BRANCH' && $UNPACK $RESTORED $FLASH bash ~/sparkles/update.sh$FLASHED" || explain $?
+  git pull /tmp/sparkles-update.bundle '$BRANCH' && $UNPACK $RESTORED $FLASH PI_MODEL=$PI_MODEL bash ~/sparkles/update.sh$FLASHED" || explain $?
 
 if [ "$FIRMWARE" != "1" ]; then
     echo "=== Done. Firmware untouched; push_to_pi.sh --firmware flashes the master and updates the boards"
